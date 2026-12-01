@@ -1,9 +1,12 @@
 import {
   AgentDefinitionIdSchema,
+  buildTraceWaterfall,
   RUN_CONTRACT_VERSION,
   RunIdSchema,
   RunStatusSchema,
+  toRunSteps,
   type AgentRun,
+  type RunStep,
 } from "@agentledger/contracts";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -19,6 +22,7 @@ import {
   type RunCursor,
   type RunRecord,
   type RunStore,
+  type TraceStore,
   type WorkspaceStore,
 } from "../store/types.js";
 import { parseWorkspaceId } from "./workspaces.js";
@@ -65,8 +69,11 @@ export function decodeCursor(cursor: string): RunCursor | null {
   }
 }
 
-/** The run in the shared contract shape. Steps arrive with trace events. */
-export function toContractRun(run: RunRecord): AgentRun {
+/**
+ * The run in the shared contract shape. `steps` come from its trace events;
+ * the list view leaves them out (empty) to avoid reading every trace.
+ */
+export function toContractRun(run: RunRecord, steps: RunStep[] = []): AgentRun {
   return {
     contractVersion: RUN_CONTRACT_VERSION,
     id: run.id,
@@ -77,13 +84,13 @@ export function toContractRun(run: RunRecord): AgentRun {
     budget: run.budget,
     createdAt: run.createdAt.toISOString(),
     ...(run.finishedAt === null ? {} : { finishedAt: run.finishedAt.toISOString() }),
-    steps: [],
+    steps,
   };
 }
 
-function toRunView(run: RunRecord) {
+export function toRunView(run: RunRecord, steps: RunStep[] = []) {
   return {
-    run: toContractRun(run),
+    run: toContractRun(run, steps),
     lifecycle: {
       createdById: run.createdById,
       startedAt: run.startedAt?.toISOString() ?? null,
@@ -92,7 +99,7 @@ function toRunView(run: RunRecord) {
   };
 }
 
-const toRunDetail = (run: RunRecord) => ({ ...toRunView(run), input: run.input });
+const toRunDetail = (run: RunRecord, steps: RunStep[] = []) => ({ ...toRunView(run, steps), input: run.input });
 
 /**
  * The run named in the URL, after checking the caller's role in its
@@ -117,7 +124,11 @@ export function registerRunRoutes(
   store: WorkspaceStore,
   agents: AgentStore,
   runs: RunStore,
+  traces: TraceStore,
 ): void {
+  const withSteps = async (run: RunRecord) =>
+    toRunDetail(run, toRunSteps(buildTraceWaterfall(await traces.listTraceEvents(run.workspaceId, run.id))));
+
   app.post("/v1/workspaces/:workspaceId/runs", async (request, reply) => {
     const { user, membership } = await requireMembership(
       request,
@@ -166,14 +177,14 @@ export function registerRunRoutes(
     const items = page.slice(0, query.limit);
     const last = items.at(-1);
     return {
-      runs: items.map(toRunView),
+      runs: items.map((run) => toRunView(run)),
       nextCursor: page.length > query.limit && last !== undefined ? encodeCursor(last) : null,
     };
   });
 
   const resolveRun = (request: FastifyRequest, required: WorkspaceRole) => loadRun(request, store, runs, required);
 
-  app.get("/v1/workspaces/:workspaceId/runs/:runId", async (request) => toRunDetail(await resolveRun(request, "viewer")));
+  app.get("/v1/workspaces/:workspaceId/runs/:runId", async (request) => withSteps(await resolveRun(request, "viewer")));
 
   app.post("/v1/workspaces/:workspaceId/runs/:runId/cancel", async (request) => {
     const run = await resolveRun(request, "editor");
@@ -184,7 +195,7 @@ export function registerRunRoutes(
         to: "cancelled",
         at: new Date(),
       });
-      return toRunDetail(cancelled);
+      return withSteps(cancelled);
     } catch (error) {
       if (error instanceof InvalidRunTransitionError) {
         throw new HttpError(409, "invalid_run_transition", error.message);

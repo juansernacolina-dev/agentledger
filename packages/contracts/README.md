@@ -41,6 +41,18 @@ sequences, unique IDs, offsets that never go back, step indexes in order, one
 start and one finish per attempt, retries only after a failed attempt (same
 index, kind, name and tool), and the run's step, retry and duration budget.
 
+## Trace waterfall
+
+`buildTraceWaterfall(events)` folds a run's stored events into steps ordered by
+index, each with every attempt (status, start/end offset, duration, redacted
+input/output/error, `redactions`, and the `sequence` of its start and finish
+events) and a `summary` (steps, attempts, failed attempts, retried steps,
+running steps, redaction count, last offset, event count). An attempt without
+a finish event is `running`. `toRunSteps(waterfall)` gives the run contract's
+`steps` (latest attempt per step, duration from the first attempt's start to
+the latest one's end), stopping at the first running step so indexes stay
+contiguous. The waterfall is derived on read, never stored.
+
 ## Redaction
 
 `redactJson(value, path?)` and `redactText(text)` replace sensitive data with

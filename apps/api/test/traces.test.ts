@@ -1,7 +1,7 @@
 import type { AgentVersionConfig, TraceEventInput } from "@agentledger/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { hashToken } from "../src/auth/tokens.js";
-import { MAX_TRACE_BATCH } from "../src/routes/traces.js";
+import { MAX_TRACE_BATCH, MAX_TRACE_PAGE } from "../src/routes/traces.js";
 import { buildServer } from "../src/server.js";
 import { InMemoryAgentStore, InMemoryRunStore, InMemoryTraceStore, InMemoryWorkspaceStore } from "../src/store/memory.js";
 import { RunNotFoundError } from "../src/store/types.js";
@@ -261,5 +261,126 @@ describe("trace routes", () => {
     await append(runId, trace);
     expect(await traces.listTraceEvents(GLOBEX, runId)).toEqual([]);
     await expect(traces.appendTraceEvents({ workspaceId: GLOBEX, runId, events: [] })).rejects.toBeInstanceOf(RunNotFoundError);
+  });
+  function read(runId: string, path: "trace" | "trace-events" | "", token = tokens.viewer, workspaceId = ACME, query = "") {
+    return app.inject({
+      method: "GET",
+      url: `/v1/workspaces/${workspaceId}/runs/${runId}${path === "" ? "" : `/${path}`}${query}`,
+      headers: auth(token),
+    });
+  }
+
+  it("lists stored events in pages for viewers", async () => {
+    const runId = await startRun();
+    await append(runId, trace);
+
+    const first = await read(runId, "trace-events", tokens.viewer, ACME, "?limit=3");
+    expect(first.statusCode).toBe(200);
+    expect(first.json()).toMatchObject({ total: 4, nextAfter: 2 });
+    expect(first.json().events.map((e: { sequence: number }) => e.sequence)).toEqual([0, 1, 2]);
+
+    const second = await read(runId, "trace-events", tokens.viewer, ACME, "?after=2&limit=3");
+    expect(second.json()).toMatchObject({ total: 4, nextAfter: null });
+    expect(second.json().events.map((e: { id: string }) => e.id)).toEqual([evt(3)]);
+
+    const past = await read(runId, "trace-events", tokens.viewer, ACME, "?after=9");
+    expect(past.json()).toEqual({ events: [], total: 4, nextAfter: null });
+
+    const all = await read(runId, "trace-events");
+    expect(all.json().events).toEqual(await traces.listTraceEvents(ACME, runId));
+    for (const raw of RAW_VALUES) expect(all.body).not.toContain(raw);
+
+    for (const query of ["?limit=0", `?limit=${MAX_TRACE_PAGE + 1}`, "?after=-1", "?after=x", "?cursor=abc"]) {
+      const bad = await read(runId, "trace-events", tokens.viewer, ACME, query);
+      expect(bad.statusCode).toBe(400);
+      expect(bad.json().error.code).toBe("validation_failed");
+    }
+  });
+
+  it("returns a waterfall with attempts, redacted payloads and a summary", async () => {
+    const runId = await startRun();
+    await append(runId, trace);
+
+    const res = await read(runId, "trace");
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.run).toMatchObject({ id: runId, status: "running", timingSource: "fixture" });
+    expect(body.run.steps).toEqual([
+      { id: "step_planreply", index: 0, kind: "model", name: "Plan reply", status: "ok", startOffsetMs: 0, durationMs: 180, attempt: 1 },
+      { id: "step_lookuporder", index: 1, kind: "tool", name: "Look up order", status: "ok", startOffsetMs: 180, durationMs: 240, attempt: 1 },
+    ]);
+    expect(body.waterfall.timingSource).toBe("fixture");
+    expect(body.waterfall.summary).toEqual({
+      steps: 2,
+      attempts: 2,
+      failedAttempts: 0,
+      retriedSteps: 0,
+      runningSteps: 0,
+      redactions: 5,
+      lastOffsetMs: 420,
+      events: 4,
+    });
+    const lookup = body.waterfall.steps[1];
+    expect(lookup).toMatchObject({ tool: "lookup_order", endOffsetMs: 420 });
+    expect(lookup.attempts[0]).toMatchObject({
+      attempt: 1,
+      status: "ok",
+      startedSequence: 2,
+      finishedSequence: 3,
+      input: { orderNumber: "A-1001", apiKey: "[REDACTED:secret]" },
+      redactions: [
+        { path: "input.apiKey", reason: "secret" },
+        { path: "output.customer.email", reason: "email" },
+        { path: "output.customer.phone", reason: "phone" },
+        { path: "output.card", reason: "card_number" },
+      ],
+    });
+    for (const raw of RAW_VALUES) expect(res.body).not.toContain(raw);
+    expect(body).not.toHaveProperty("input");
+  });
+
+  it("shows a step that is still running in the waterfall but not in run steps", async () => {
+    const runId = await startRun();
+    await append(runId, trace.slice(0, 3));
+
+    const body = (await read(runId, "trace")).json();
+    expect(body.run.steps.map((step: { id: string }) => step.id)).toEqual(["step_planreply"]);
+    expect(body.waterfall.steps[1]).toMatchObject({ status: "running", endOffsetMs: null, durationMs: null });
+    expect(body.waterfall.summary).toMatchObject({ runningSteps: 1, lastOffsetMs: 180 });
+  });
+
+  it("fills run detail steps from the trace, also after the run ends", async () => {
+    const runId = await startRun();
+    expect((await read(runId, "")).json().run.steps).toEqual([]);
+    await append(runId, trace);
+    await runs.transitionRun({ workspaceId: ACME, runId, to: "succeeded", at: new Date() });
+
+    const detail = (await read(runId, "")).json();
+    expect(detail.run.status).toBe("succeeded");
+    expect(detail.run.steps.map((step: { id: string }) => step.id)).toEqual(["step_planreply", "step_lookuporder"]);
+    expect(detail.input).toEqual({ orderNumber: "A-1001" });
+    // The list stays cheap: it does not read traces.
+    const list = await app.inject({ method: "GET", url: `/v1/workspaces/${ACME}/runs`, headers: auth(tokens.viewer) });
+    expect(list.json().runs[0].run.steps).toEqual([]);
+  });
+
+  it("an empty trace gives an empty waterfall", async () => {
+    const runId = await startRun(ACME, tokens.editor, "queued");
+    const body = (await read(runId, "trace")).json();
+    expect(body.run.steps).toEqual([]);
+    expect(body.waterfall.steps).toEqual([]);
+    expect(body.waterfall.summary.events).toBe(0);
+  });
+
+  it("hides other workspaces' traces from readers", async () => {
+    const runId = await startRun();
+    await append(runId, trace);
+    for (const path of ["trace", "trace-events"] as const) {
+      expect((await read(runId, path, tokens.globex, GLOBEX)).json().error.code).toBe("run_not_found");
+      expect((await read(runId, path, tokens.globex)).json().error.code).toBe("workspace_not_found");
+      expect((await read("run_missing00", path)).statusCode).toBe(404);
+      expect((await read("not-a-run", path)).statusCode).toBe(404);
+      expect((await read(runId, path, "alk_nope")).statusCode).toBe(401);
+    }
   });
 });

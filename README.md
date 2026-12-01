@@ -115,9 +115,11 @@ Requests use `Authorization: Bearer <token>`. Workspace roles, from least to mos
 | `GET` | `/v1/workspaces/:workspaceId/agents/:agentId/versions/:version` | `viewer` (full config) |
 | `POST` | `/v1/workspaces/:workspaceId/runs` | `editor` |
 | `GET` | `/v1/workspaces/:workspaceId/runs` | `viewer` (newest first; `agentId`, `status`, `limit` ≤ 100, `cursor`) |
-| `GET` | `/v1/workspaces/:workspaceId/runs/:runId` | `viewer` (with input) |
+| `GET` | `/v1/workspaces/:workspaceId/runs/:runId` | `viewer` (with input and steps from the trace) |
 | `POST` | `/v1/workspaces/:workspaceId/runs/:runId/cancel` | `editor` |
 | `POST` | `/v1/workspaces/:workspaceId/runs/:runId/trace-events` | `editor` (up to 100 events per request) |
+| `GET` | `/v1/workspaces/:workspaceId/runs/:runId/trace-events` | `viewer` (redacted events by sequence; `after`, `limit` ≤ 500) |
+| `GET` | `/v1/workspaces/:workspaceId/runs/:runId/trace` | `viewer` (run + trace waterfall) |
 
 Errors share one shape: `{ "error": { "code": "...", "message": "...", "details"?: ... } }`.
 
@@ -128,6 +130,8 @@ Errors share one shape: `{ "error": { "code": "...", "message": "...", "details"
 **Traces are redacted before they are stored.** A worker reports each step attempt as a `step_started` event (index, kind, name, tool, input) and a `step_finished` event (status, output or error), numbered per run from `sequence` 0; event and step IDs come from the worker, so replaying a fixture gives the same IDs. The API redacts input, output and error text with the contract's rules (secret and personal field names, plus emails, API keys and bearer tokens, Luhn-valid card numbers and international phone numbers inside text) and stores only the redacted copy, with a `redactions` list of the paths that were removed. Re-sending stored events is a no-op (`200`, counted as `replayed`), so batches can be retried; a stored sequence with different content answers `409 trace_event_conflict` and a skipped sequence `409 trace_sequence_gap` (both with `details.nextSequence`). Events that break the step rules — index order, one start and one finish per attempt, retries only after a failed attempt, the run's step/retry/duration budget — answer `422 invalid_trace` with the issues, and only `running` or `paused` runs take new events (`409 run_not_accepting_trace`). In PostgreSQL, `trace_events` is keyed by run and sequence, tied to the run's workspace by a composite foreign key, and a trigger rejects `UPDATE`, `DELETE` and inserts into runs that are not running or paused.
 
 **An eight-step fixture replays with stable IDs.** `loadTraceFixture` (`apps/api/src/traces/fixture.ts`) replays a trace fixture from `@agentledger/contracts` into an existing run: it checks the trace against the run's budget first, starts a queued run, appends the redacted events through the trace store and moves the run to the status the trace ends in (succeeded, failed or paused). Loading it again is a no-op. The seed uses it to add `run_acmerefund8steps`, a finished `refund-assistant` v1 run replayed from `refund-eight-steps` (18 events, IDs `evt_refund8e00`…`evt_refund8e17`, labelled `timingSource: "fixture"`); the fixture's fictional contact details and credentials are stored only as `[REDACTED:…]` markers.
+
+**A run can be inspected without a model key.** `GET …/runs/:runId/trace` reads only stored data and returns the run (contract `steps` filled in) plus a `waterfall`: one entry per step with its kind, tool, status, start offset and duration, every attempt of a retried step with its redacted input, output, error and `redactions`, the `sequence` numbers it was built from, and a summary (steps, attempts, failed attempts, retried and still-running steps, redaction count, last offset). Its `timingSource` says whether the offsets are a fixture replay or measured. A step still in progress appears in the waterfall as `running` but not in the contract `steps`, which stop at the first unfinished step. `GET …/runs/:runId/trace-events` pages through the raw redacted events: pass the last `sequence` read as `after`; `nextAfter` is `null` on the last page. The run list does not read traces, so its runs have empty `steps`.
 
 Checks (the same ones CI runs on every push to `main` and every pull request):
 
