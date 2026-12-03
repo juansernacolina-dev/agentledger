@@ -1,0 +1,114 @@
+:root {
+  color-scheme: light;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: #1f2328;
+  background: #ffffff;
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  max-width: 72rem;
+  margin: 0 auto;
+  padding: 1.5rem;
+}
+
+a {
+  color: #0b57d0;
+}
+
+code {
+  font-family: ui-monospace, "SFMono-Regular", Menlo, monospace;
+  font-size: 0.875em;
+}
+
+.muted {
+  color: #59636e;
+  font-size: 0.875rem;
+}
+
+.breadcrumbs {
+  margin: 0 0 0.5rem;
+  color: #59636e;
+}
+
+.notice {
+  border: 1px solid #d4a72c;
+  background: #fff8c5;
+  padding: 0.75rem 1rem;
+  border-radius: 6px;
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: center;
+  margin-bottom: 1rem;
+}
+
+.runs {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.runs th,
+.runs td {
+  text-align: left;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid #d1d9e0;
+  vertical-align: top;
+}
+
+.status {
+  display: inline-block;
+  padding: 0 0.5rem;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  font-size: 0.875rem;
+}
+
+.status-succeeded {
+  color: #1a7f37;
+}
+
+.status-failed {
+  color: #cf222e;
+}
+
+.status-paused {
+  color: #9a6700;
+}
+
+.status-running,
+.status-queued {
+  color: #0b57d0;
+}
+
+.status-cancelled {
+  color: #59636e;
+}
+
+.pager {
+  display: flex;
+  gap: 1rem;
+  margin-top: 1rem;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+@media (max-width: 40rem) {
+  .runs {
+    display: block;
+    overflow-x: auto;
+  }
+}

@@ -133,6 +133,16 @@ Errors share one shape: `{ "error": { "code": "...", "message": "...", "details"
 
 **A run can be inspected without a model key.** `GET …/runs/:runId/trace` reads only stored data and returns the run (contract `steps` filled in) plus a `waterfall`: one entry per step with its kind, tool, status, start offset and duration, every attempt of a retried step with its redacted input, output, error and `redactions`, the `sequence` numbers it was built from, and a summary (steps, attempts, failed attempts, retried and still-running steps, redaction count, last offset). Its `timingSource` says whether the offsets are a fixture replay or measured. A step still in progress appears in the waterfall as `running` but not in the contract `steps`, which stop at the first unfinished step. `GET …/runs/:runId/trace-events` pages through the raw redacted events: pass the last `sequence` read as `after`; `nextAfter` is `null` on the last page. The run list does not read traces, so its runs have empty `steps`.
 
+### Web
+
+```bash
+export AGENTLEDGER_API_URL=http://localhost:4000   # default
+export AGENTLEDGER_API_TOKEN=<a token printed by db:seed>
+pnpm --filter @agentledger/web dev                 # http://localhost:3000
+```
+
+The web app is rendered on the server and only reads from the API; the token stays on the server and is never sent to the browser. The home page lists the token's workspaces, and `/workspaces/:workspaceId/runs` lists that workspace's runs, newest first, 25 per page: agent and version, status (with the failure reason), creation time in UTC, duration and timing source. Status and agent filters and the page cursor live in the URL (`?status=failed&agent=agt_…&cursor=…`), so a filtered page can be shared or reloaded; unknown filter values are ignored. Fixture runs are labelled "Recorded (fixture)" and show no wall-clock duration, because replaying a fixture takes milliseconds and says nothing about the recorded run. A workspace the token cannot see answers 404, like an unknown one.
+
 Checks (the same ones CI runs on every push to `main` and every pull request):
 
 ```bash
