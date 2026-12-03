@@ -1,4 +1,9 @@
-import { redactTraceEvent, TraceEventInputSchema } from "@agentledger/contracts";
+import {
+  buildTraceWaterfall,
+  redactTraceEvent,
+  toRunSteps,
+  TraceEventInputSchema,
+} from "@agentledger/contracts";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { HttpError, runNotFound } from "../errors.js";
@@ -11,10 +16,22 @@ import {
   type TraceStore,
   type WorkspaceStore,
 } from "../store/types.js";
-import { loadRun } from "./runs.js";
+import { loadRun, toRunView } from "./runs.js";
 
 /** Events per request; workers send a run's trace in batches. */
 export const MAX_TRACE_BATCH = 100;
+
+/** Page size limits for reading raw events. */
+export const DEFAULT_TRACE_PAGE = 100;
+export const MAX_TRACE_PAGE = 500;
+
+const ListTraceQuery = z
+  .object({
+    /** Events with a sequence greater than this; omit to start at 0. */
+    after: z.coerce.number().int().min(0).optional(),
+    limit: z.coerce.number().int().min(1).max(MAX_TRACE_PAGE).default(DEFAULT_TRACE_PAGE),
+  })
+  .strict();
 
 const AppendTraceBody = z
   .object({ events: z.array(TraceEventInputSchema).min(1).max(MAX_TRACE_BATCH) })
@@ -26,6 +43,41 @@ export function registerTraceRoutes(
   runs: RunStore,
   traces: TraceStore,
 ): void {
+  /**
+   * The stored (redacted) events of a run in sequence order, paged with
+   * `after` = the last sequence already read. `nextAfter` is null on the last
+   * page; for a run that is still going, poll again with the last sequence.
+   */
+  app.get("/v1/workspaces/:workspaceId/runs/:runId/trace-events", async (request) => {
+    const run = await loadRun(request, store, runs, "viewer");
+    const query = ListTraceQuery.parse(request.query);
+    const events = await traces.listTraceEvents(run.workspaceId, run.id);
+    const from = query.after === undefined ? 0 : query.after + 1;
+    const page = events.slice(from, from + query.limit);
+    const last = page.at(-1);
+    return {
+      events: page,
+      total: events.length,
+      nextAfter: last !== undefined && last.sequence < events.length - 1 ? last.sequence : null,
+    };
+  });
+
+  /**
+   * Everything a reviewer needs to inspect a run in one response: the run
+   * with its contract steps, and the waterfall (steps, every attempt with its
+   * redacted input/output/error and timings, and a summary). Timings are
+   * labelled by the run's `timingSource`, so fixture replays are never shown
+   * as measurements. Works without any model key: it only reads stored data.
+   */
+  app.get("/v1/workspaces/:workspaceId/runs/:runId/trace", async (request) => {
+    const run = await loadRun(request, store, runs, "viewer");
+    const waterfall = buildTraceWaterfall(await traces.listTraceEvents(run.workspaceId, run.id));
+    return {
+      ...toRunView(run, toRunSteps(waterfall)),
+      waterfall: { timingSource: run.timingSource, ...waterfall },
+    };
+  });
+
   /**
    * Appends trace events to a run. Inputs, outputs and errors are redacted
    * here, before anything reaches the store, and the response returns the

@@ -72,7 +72,7 @@ flowchart LR
 |---|---|---|
 | Week 1 | **W01-01 + CI** — Scaffold pnpm workspace with web, api and worker packages, add shared run contract with valid and invalid fixture tests, add Compose stack for PostgreSQL and Redis | ✅ Done |
 | Week 2 | **Runs & traces** — Add Fastify API with Prisma schema for workspaces and roles, add immutable agent versions, store runs linked to versions, add trace events with redaction | ✅ Done |
-| Week 3 | **Run views** — Add run detail and trace endpoints, add run list, add trace waterfall | Planned |
+| Week 3 | **Run views** — Add run detail and trace endpoints, add run list, add trace waterfall | ✅ Done |
 | Week 4 | **Evaluations** — Add evaluation suites and assertions, add fixture runner, compare agent versions, add regression view | Planned |
 | Week 5 | **Safety & limits** — Pause sensitive mock actions for approval, add review inbox and audit trail, enforce budgets and bounded retries | Planned |
 | Week 6 | **Release** — Instrument API and worker with OpenTelemetry, add recovery guide and provider settings, add release images, add end-to-end tests and API docs | Planned |
@@ -115,9 +115,11 @@ Requests use `Authorization: Bearer <token>`. Workspace roles, from least to mos
 | `GET` | `/v1/workspaces/:workspaceId/agents/:agentId/versions/:version` | `viewer` (full config) |
 | `POST` | `/v1/workspaces/:workspaceId/runs` | `editor` |
 | `GET` | `/v1/workspaces/:workspaceId/runs` | `viewer` (newest first; `agentId`, `status`, `limit` ≤ 100, `cursor`) |
-| `GET` | `/v1/workspaces/:workspaceId/runs/:runId` | `viewer` (with input) |
+| `GET` | `/v1/workspaces/:workspaceId/runs/:runId` | `viewer` (with input and steps from the trace) |
 | `POST` | `/v1/workspaces/:workspaceId/runs/:runId/cancel` | `editor` |
 | `POST` | `/v1/workspaces/:workspaceId/runs/:runId/trace-events` | `editor` (up to 100 events per request) |
+| `GET` | `/v1/workspaces/:workspaceId/runs/:runId/trace-events` | `viewer` (redacted events by sequence; `after`, `limit` ≤ 500) |
+| `GET` | `/v1/workspaces/:workspaceId/runs/:runId/trace` | `viewer` (run + trace waterfall) |
 
 Errors share one shape: `{ "error": { "code": "...", "message": "...", "details"?: ... } }`.
 
@@ -128,6 +130,20 @@ Errors share one shape: `{ "error": { "code": "...", "message": "...", "details"
 **Traces are redacted before they are stored.** A worker reports each step attempt as a `step_started` event (index, kind, name, tool, input) and a `step_finished` event (status, output or error), numbered per run from `sequence` 0; event and step IDs come from the worker, so replaying a fixture gives the same IDs. The API redacts input, output and error text with the contract's rules (secret and personal field names, plus emails, API keys and bearer tokens, Luhn-valid card numbers and international phone numbers inside text) and stores only the redacted copy, with a `redactions` list of the paths that were removed. Re-sending stored events is a no-op (`200`, counted as `replayed`), so batches can be retried; a stored sequence with different content answers `409 trace_event_conflict` and a skipped sequence `409 trace_sequence_gap` (both with `details.nextSequence`). Events that break the step rules — index order, one start and one finish per attempt, retries only after a failed attempt, the run's step/retry/duration budget — answer `422 invalid_trace` with the issues, and only `running` or `paused` runs take new events (`409 run_not_accepting_trace`). In PostgreSQL, `trace_events` is keyed by run and sequence, tied to the run's workspace by a composite foreign key, and a trigger rejects `UPDATE`, `DELETE` and inserts into runs that are not running or paused.
 
 **An eight-step fixture replays with stable IDs.** `loadTraceFixture` (`apps/api/src/traces/fixture.ts`) replays a trace fixture from `@agentledger/contracts` into an existing run: it checks the trace against the run's budget first, starts a queued run, appends the redacted events through the trace store and moves the run to the status the trace ends in (succeeded, failed or paused). Loading it again is a no-op. The seed uses it to add `run_acmerefund8steps`, a finished `refund-assistant` v1 run replayed from `refund-eight-steps` (18 events, IDs `evt_refund8e00`…`evt_refund8e17`, labelled `timingSource: "fixture"`); the fixture's fictional contact details and credentials are stored only as `[REDACTED:…]` markers.
+
+**A run can be inspected without a model key.** `GET …/runs/:runId/trace` reads only stored data and returns the run (contract `steps` filled in) plus a `waterfall`: one entry per step with its kind, tool, status, start offset and duration, every attempt of a retried step with its redacted input, output, error and `redactions`, the `sequence` numbers it was built from, and a summary (steps, attempts, failed attempts, retried and still-running steps, redaction count, last offset). Its `timingSource` says whether the offsets are a fixture replay or measured. A step still in progress appears in the waterfall as `running` but not in the contract `steps`, which stop at the first unfinished step. `GET …/runs/:runId/trace-events` pages through the raw redacted events: pass the last `sequence` read as `after`; `nextAfter` is `null` on the last page. The run list does not read traces, so its runs have empty `steps`.
+
+### Web
+
+```bash
+export AGENTLEDGER_API_URL=http://localhost:4000   # default
+export AGENTLEDGER_API_TOKEN=<a token printed by db:seed>
+pnpm --filter @agentledger/web dev                 # http://localhost:3000
+```
+
+The web app is rendered on the server and only reads from the API; the token stays on the server and is never sent to the browser. The home page lists the token's workspaces, and `/workspaces/:workspaceId/runs` lists that workspace's runs, newest first, 25 per page: agent and version, status (with the failure reason), creation time in UTC, duration and timing source. Status and agent filters and the page cursor live in the URL (`?status=failed&agent=agt_…&cursor=…`), so a filtered page can be shared or reloaded; unknown filter values are ignored. Fixture runs are labelled "Recorded (fixture)" and show no wall-clock duration, because replaying a fixture takes milliseconds and says nothing about the recorded run. A workspace the token cannot see answers 404, like an unknown one.
+
+Each run ID links to `/workspaces/:workspaceId/runs/:runId`, the run's trace page: agent and version, status, timestamps and budget, then a waterfall with one row per step and one bar per attempt (failed attempts in red before their retry, an unfinished attempt drawn to the end of the trace), positioned by the offsets in the trace. Below it, every attempt shows its stored input, output and error with sorted keys, the event sequences it came from, and which paths redaction removed and why — the page only ever shows the redacted values the API stored. The timing note says whether the offsets were recorded in a fixture or reported by a worker.
 
 Checks (the same ones CI runs on every push to `main` and every pull request):
 

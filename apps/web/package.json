@@ -10,9 +10,11 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
-    "next": "^15.0.3",
+    "@agentledger/contracts": "workspace:*",
+    "next": "^15.5.29",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "server-only": "^0.0.1"
   },
   "devDependencies": {
     "@types/node": "^20.17.0",

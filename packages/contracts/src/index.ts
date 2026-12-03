@@ -3,3 +3,4 @@ export * from "./agent.js";
 export * from "./redaction.js";
 export * from "./trace.js";
 export * from "./trace-fixture.js";
+export * from "./waterfall.js";

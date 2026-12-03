@@ -1,0 +1,72 @@
+import { describe, expect, it, vi } from "vitest";
+import { ApiError, apiConfigFromEnv, ApiUnavailableError, createApiClient } from "./api";
+
+const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+describe("apiConfigFromEnv", () => {
+  it("defaults to the local API and treats a blank token as missing", () => {
+    expect(apiConfigFromEnv({})).toEqual({ baseUrl: "http://localhost:4000", token: null });
+    expect(apiConfigFromEnv({ AGENTLEDGER_API_URL: "http://api:4000///", AGENTLEDGER_API_TOKEN: "  " })).toEqual({
+      baseUrl: "http://api:4000",
+      token: null,
+    });
+  });
+});
+
+describe("createApiClient", () => {
+  const config = { baseUrl: "http://api.test", token: "alk_example" };
+
+  it("sends the bearer token and the run list query", async () => {
+    const fetchImpl = vi.fn(async () => json(200, { runs: [], nextCursor: null }));
+    const client = createApiClient(config, fetchImpl);
+
+    await client.listRuns("ws_acme000001", { status: "failed", agentId: "agt_refund0001", cursor: "abc", limit: 25 });
+
+    expect(fetchImpl).toHaveBeenCalledWith(
+      "http://api.test/v1/workspaces/ws_acme000001/runs?agentId=agt_refund0001&status=failed&cursor=abc&limit=25",
+      expect.objectContaining({
+        headers: expect.objectContaining({ authorization: "Bearer alk_example" }),
+        cache: "no-store",
+      }),
+    );
+  });
+
+  it("omits the query string when there are no filters", async () => {
+    const fetchImpl = vi.fn(async (_input: string, _init?: RequestInit) => json(200, { runs: [], nextCursor: null }));
+    await createApiClient(config, fetchImpl).listRuns("ws_acme000001");
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe("http://api.test/v1/workspaces/ws_acme000001/runs");
+  });
+
+  it("turns the error envelope into an ApiError", async () => {
+    const fetchImpl = vi.fn(async () =>
+      json(404, { error: { code: "workspace_not_found", message: "Workspace not found." } }),
+    );
+    const error = await createApiClient(config, fetchImpl)
+      .getWorkspace("ws_other00001")
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({ status: 404, code: "workspace_not_found", message: "Workspace not found." });
+  });
+
+  it("copes with error bodies that are not JSON", async () => {
+    const fetchImpl = vi.fn(async () => new Response("bad gateway", { status: 502 }));
+    await expect(createApiClient(config, fetchImpl).listWorkspaces()).rejects.toMatchObject({
+      status: 502,
+      code: "http_error",
+    });
+  });
+
+  it("reports an unreachable API or a missing token without calling out", async () => {
+    const failing = vi.fn(async () => {
+      throw new TypeError("fetch failed");
+    });
+    await expect(createApiClient(config, failing).listWorkspaces()).rejects.toBeInstanceOf(ApiUnavailableError);
+
+    const unused = vi.fn();
+    await expect(createApiClient({ ...config, token: null }, unused).listWorkspaces()).rejects.toBeInstanceOf(
+      ApiUnavailableError,
+    );
+    expect(unused).not.toHaveBeenCalled();
+  });
+});

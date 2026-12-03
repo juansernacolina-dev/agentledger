@@ -53,7 +53,7 @@ export function buildServer({ store, agents, runs, traces, logger = true }: Serv
   app.get("/health", async () => ({ status: "ok" }));
   registerWorkspaceRoutes(app, store);
   registerAgentRoutes(app, store, agents);
-  registerRunRoutes(app, store, agents, runs);
+  registerRunRoutes(app, store, agents, runs, traces);
   registerTraceRoutes(app, store, runs, traces);
 
   return app;
