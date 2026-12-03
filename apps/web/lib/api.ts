@@ -1,4 +1,4 @@
-import type { AgentRun, RunStatus } from "@agentledger/contracts";
+import type { AgentRun, RunStatus, TimingSource, TraceWaterfall } from "@agentledger/contracts";
 
 /**
  * Server-side client for the AgentLedger API. The token never reaches the
@@ -47,6 +47,11 @@ export interface RunView {
 export interface RunPage {
   runs: RunView[];
   nextCursor: string | null;
+}
+
+/** A run with its contract steps and the waterfall of its stored trace. */
+export interface RunTraceView extends RunView {
+  waterfall: TraceWaterfall & { timingSource: TimingSource };
 }
 
 export interface RunListQuery {
@@ -124,6 +129,9 @@ export function createApiClient(config: ApiConfig, fetchImpl: Fetch = fetch) {
       if (query.limit !== undefined) params.set("limit", String(query.limit));
       const search = params.size > 0 ? `?${params.toString()}` : "";
       return get<RunPage>(`${ws(workspaceId)}/runs${search}`);
+    },
+    async getRunTrace(workspaceId: string, runId: string): Promise<RunTraceView> {
+      return get<RunTraceView>(`${ws(workspaceId)}/runs/${encodeURIComponent(runId)}/trace`);
     },
   };
 }

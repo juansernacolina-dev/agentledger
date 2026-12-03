@@ -106,9 +106,187 @@ code {
   white-space: nowrap;
 }
 
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+  gap: 0.75rem 1.5rem;
+  margin: 1rem 0;
+}
+
+.facts dt {
+  color: #59636e;
+  font-size: 0.875rem;
+}
+
+.facts dd {
+  margin: 0;
+}
+
+.summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.25rem;
+  padding: 0;
+  list-style: none;
+}
+
+.waterfall {
+  border-top: 1px solid #d1d9e0;
+  margin: 1rem 0 2rem;
+}
+
+.wf-row {
+  display: grid;
+  grid-template-columns: minmax(12rem, 1.2fr) 3fr minmax(11rem, 1fr);
+  gap: 0.75rem;
+  align-items: center;
+  padding: 0.4rem 0;
+  border-bottom: 1px solid #d1d9e0;
+}
+
+.wf-axis {
+  color: #59636e;
+  font-size: 0.75rem;
+}
+
+.wf-track {
+  position: relative;
+  height: 1.25rem;
+  min-width: 0;
+  background: #f6f8fa;
+}
+
+.wf-axis .wf-track {
+  background: none;
+}
+
+.wf-tick {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.wf-tick:first-child {
+  transform: none;
+}
+
+.wf-tick:last-child {
+  transform: translateX(-100%);
+}
+
+.wf-bar {
+  position: absolute;
+  top: 0.2rem;
+  height: 0.85rem;
+  border-radius: 3px;
+  background: #1a7f37;
+}
+
+.wf-error {
+  background: #cf222e;
+}
+
+.wf-skipped {
+  background: #8c959f;
+}
+
+.wf-pending_approval {
+  background: #9a6700;
+}
+
+.wf-running {
+  background: #0b57d0;
+}
+
+.wf-open {
+  border-right: 2px dashed #ffffff;
+}
+
+.wf-row .status {
+  margin-left: 0.5rem;
+}
+
+.status-step-ok {
+  color: #1a7f37;
+}
+
+.status-step-error {
+  color: #cf222e;
+}
+
+.status-step-pending_approval {
+  color: #9a6700;
+}
+
+.status-step-running {
+  color: #0b57d0;
+}
+
+.status-step-skipped {
+  color: #59636e;
+}
+
+.step {
+  border-top: 1px solid #d1d9e0;
+  padding-top: 0.5rem;
+  scroll-margin-top: 1rem;
+}
+
+.step h3 {
+  font-size: 1rem;
+}
+
+.step details {
+  margin: 0.5rem 0 1rem;
+}
+
+.step summary {
+  cursor: pointer;
+}
+
+.step-error {
+  color: #cf222e;
+}
+
+.payloads {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+  gap: 1rem;
+}
+
+.payloads h4,
+.step h4 {
+  margin: 0.75rem 0 0.25rem;
+  font-size: 0.875rem;
+}
+
+.payloads pre {
+  margin: 0;
+  padding: 0.75rem;
+  background: #f6f8fa;
+  border-radius: 6px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.redactions {
+  margin: 0;
+}
+
 @media (max-width: 40rem) {
   .runs {
     display: block;
     overflow-x: auto;
+  }
+
+  .wf-row {
+    grid-template-columns: 1fr;
+    gap: 0.25rem;
+  }
+
+  .wf-axis span[role="columnheader"]:not(.wf-track) {
+    display: none;
   }
 }

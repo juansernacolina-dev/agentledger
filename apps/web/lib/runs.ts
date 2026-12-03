@@ -47,6 +47,11 @@ export function runListHref(workspaceId: string, params: RunListParams): string 
   return `/workspaces/${encodeURIComponent(workspaceId)}/runs${query === "" ? "" : `?${query}`}`;
 }
 
+/** URL of a run's trace page. */
+export function runHref(workspaceId: string, runId: string): string {
+  return `/workspaces/${encodeURIComponent(workspaceId)}/runs/${encodeURIComponent(runId)}`;
+}
+
 /** `refund-assistant v2`, or the bare IDs when the agent is not in the list. */
 export function agentLabel(run: RunView["run"], agents: ReadonlyMap<string, AgentView>): string {
   const agent = agents.get(run.agent.definitionId);

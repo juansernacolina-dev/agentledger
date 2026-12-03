@@ -143,6 +143,8 @@ pnpm --filter @agentledger/web dev                 # http://localhost:3000
 
 The web app is rendered on the server and only reads from the API; the token stays on the server and is never sent to the browser. The home page lists the token's workspaces, and `/workspaces/:workspaceId/runs` lists that workspace's runs, newest first, 25 per page: agent and version, status (with the failure reason), creation time in UTC, duration and timing source. Status and agent filters and the page cursor live in the URL (`?status=failed&agent=agt_…&cursor=…`), so a filtered page can be shared or reloaded; unknown filter values are ignored. Fixture runs are labelled "Recorded (fixture)" and show no wall-clock duration, because replaying a fixture takes milliseconds and says nothing about the recorded run. A workspace the token cannot see answers 404, like an unknown one.
 
+Each run ID links to `/workspaces/:workspaceId/runs/:runId`, the run's trace page: agent and version, status, timestamps and budget, then a waterfall with one row per step and one bar per attempt (failed attempts in red before their retry, an unfinished attempt drawn to the end of the trace), positioned by the offsets in the trace. Below it, every attempt shows its stored input, output and error with sorted keys, the event sequences it came from, and which paths redaction removed and why — the page only ever shows the redacted values the API stored. The timing note says whether the offsets were recorded in a fixture or reported by a worker.
+
 Checks (the same ones CI runs on every push to `main` and every pull request):
 
 ```bash

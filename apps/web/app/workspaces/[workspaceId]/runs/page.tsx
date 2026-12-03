@@ -8,6 +8,7 @@ import {
   RUN_PAGE_SIZE,
   RUN_STATUSES,
   runDuration,
+  runHref,
   runListHref,
   STATUS_LABELS,
   timingLabel,
@@ -114,7 +115,9 @@ export default async function RunListPage({ params, searchParams }: PageProps) {
             {page.runs.map((view) => (
               <tr key={view.run.id}>
                 <td>
-                  <code>{view.run.id}</code>
+                  <Link href={runHref(workspace.id, view.run.id)}>
+                    <code>{view.run.id}</code>
+                  </Link>
                 </td>
                 <td>{agentLabel(view.run, agentsById)}</td>
                 <td>
