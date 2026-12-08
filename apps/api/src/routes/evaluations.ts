@@ -9,6 +9,7 @@ import { hashConfig } from "../agents/config-hash.js";
 import { requireMembership } from "../auth/access.js";
 import type { WorkspaceRole } from "../auth/roles.js";
 import { agentNotFound, HttpError, versionNotFound } from "../errors.js";
+import { compareEvaluations, ComparisonError } from "../evaluations/compare.js";
 import { checkCaseFixtures, runFixtureEvaluation } from "../evaluations/fixture-runner.js";
 import { newId } from "../ids.js";
 import type {
@@ -54,6 +55,10 @@ const CreateEvaluationRunBody = z
 
 const ListEvaluationRunsQuery = z
   .object({ limit: z.coerce.number().int().min(1).max(50).default(20) })
+  .strict();
+
+const CompareQuery = z
+  .object({ baseline: z.string().max(64), candidate: z.string().max(64) })
   .strict();
 
 const SuiteParams = z.object({ workspaceId: z.string(), suiteId: z.string() });
@@ -110,6 +115,12 @@ function toEvaluationRunView(run: EvaluationRunRecord) {
     finishedAt: run.finishedAt?.toISOString() ?? null,
   };
 }
+
+const comparisonMessages: Record<ComparisonError["problem"]["code"], string> = {
+  suite_version_mismatch: "Only evaluations of the same suite version can be compared.",
+  evaluation_not_completed: "Both evaluations must be completed before they can be compared.",
+  case_results_mismatch: "The evaluations do not hold results for the same cases.",
+};
 
 function toCaseResultView(result: EvaluationCaseResultRecord) {
   return {
@@ -268,5 +279,42 @@ export function registerEvaluationRoutes(app: FastifyInstance, stores: Evaluatio
     if (run === null) throw evaluationRunNotFound();
     const results = await evaluations.listCaseResults(run.workspaceId, run.id);
     return { evaluationRun: toEvaluationRunView(run), results: results.map(toCaseResultView) };
+  });
+
+  /**
+   * Compares two completed evaluations of one suite version, usually two
+   * versions of an agent: which cases regressed or were fixed, and for each
+   * assertion that failed on either side the message and evidence of both,
+   * with the judged run IDs so the traces can be opened.
+   */
+  app.get("/v1/workspaces/:workspaceId/evaluation-comparisons", async (request) => {
+    const { membership } = await requireMembership(request, store, parseWorkspaceId(request.params), "viewer");
+    const workspaceId = membership.workspace.id;
+    const query = CompareQuery.parse(request.query);
+
+    const load = async (raw: string) => {
+      const id = EvaluationRunIdSchema.safeParse(raw);
+      const run = id.success ? await evaluations.findEvaluationRun(workspaceId, id.data) : null;
+      if (run === null) throw evaluationRunNotFound();
+      return { run, results: await evaluations.listCaseResults(workspaceId, run.id) };
+    };
+    const baseline = await load(query.baseline);
+    const candidate = await load(query.candidate);
+
+    let comparison;
+    try {
+      comparison = compareEvaluations(baseline, candidate);
+    } catch (error) {
+      if (error instanceof ComparisonError) {
+        const { code, ...details } = error.problem;
+        throw new HttpError(409, code, comparisonMessages[code], details);
+      }
+      throw error;
+    }
+    return {
+      baseline: toEvaluationRunView(baseline.run),
+      candidate: toEvaluationRunView(candidate.run),
+      ...comparison,
+    };
   });
 }

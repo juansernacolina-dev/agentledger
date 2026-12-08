@@ -444,4 +444,136 @@ describe("evaluation suites and fixture runs", () => {
       expect(first.filter((o) => o.endsWith(":error"))).toHaveLength(12);
     });
   });
+
+  describe("comparing evaluations", () => {
+    const supportDesk = readEvaluationSuiteFixture("support-desk");
+
+    const compare = (baseline: string, candidate: string, headers = viewer, workspace = ACME) =>
+      app.inject({
+        method: "GET",
+        url: `/v1/workspaces/${workspace}/evaluation-comparisons?baseline=${baseline}&candidate=${candidate}`,
+        headers,
+      });
+
+    it("names every case that regressed between two agent versions", async () => {
+      const suiteId = (await publishSuite(supportDesk)).json().suite.id;
+      const v1 = (await startEvaluation(suiteId, 1, 1)).json();
+      const v2 = (await startEvaluation(suiteId, 1, 2)).json();
+
+      const response = await compare(v1.evaluationRun.id, v2.evaluationRun.id);
+      expect(response.statusCode).toBe(200);
+      const body = response.json();
+      expect(body.baseline).toMatchObject({ id: v1.evaluationRun.id, agent: { version: 1 }, suite: { version: 1 } });
+      expect(body.candidate).toMatchObject({ id: v2.evaluationRun.id, agent: { version: 2 } });
+      expect(body.verdict).toBe("regressed");
+      expect(body.summary).toEqual({
+        cases: 20,
+        regressed: 12,
+        fixed: 0,
+        stillFailing: 0,
+        stillPassing: 8,
+        regressedAssertions: 0,
+        fixedAssertions: 0,
+      });
+      expect(body.cases.map((c: { caseKey: string }) => c.caseKey)).toEqual(supportDesk.cases.map((c) => c.key));
+
+      const regressed = body.cases.filter((c: { change: string }) => c.change === "regressed");
+      expect(regressed).toHaveLength(12);
+      for (const entry of regressed) {
+        expect(entry.baseline).toMatchObject({ outcome: "passed", error: null });
+        expect(entry.candidate).toMatchObject({ outcome: "error", error: { code: "trace_rejected" } });
+        expect(entry.assertions).toEqual([]);
+      }
+      // Each side points at the run it judged.
+      const byKey = (results: { caseKey: string; runId: string }[]) => new Map(results.map((r) => [r.caseKey, r.runId]));
+      const v1Runs = byKey(v1.results);
+      const v2Runs = byKey(v2.results);
+      for (const entry of body.cases) {
+        expect(entry.baseline.runId).toBe(v1Runs.get(entry.caseKey));
+        expect(entry.candidate.runId).toBe(v2Runs.get(entry.caseKey));
+      }
+
+      // The other way round the same cases are fixed and nothing regressed.
+      const reverse = (await compare(v2.evaluationRun.id, v1.evaluationRun.id)).json();
+      expect(reverse.verdict).toBe("no_regressions");
+      expect(reverse.summary).toMatchObject({ regressed: 0, fixed: 12, stillPassing: 8 });
+
+      // Stored results never change, so the comparison repeats exactly.
+      expect((await compare(v1.evaluationRun.id, v2.evaluationRun.id)).json()).toEqual(body);
+    });
+
+    it("shows assertions that keep failing on both sides with both messages", async () => {
+      await publishSuite(refundSuite);
+      const suiteId = (await publishSuite(twoCaseSuite)).json().suite.id;
+      const first = (await startEvaluation(suiteId, 2, 1)).json();
+      const second = (await startEvaluation(suiteId, 2, 1)).json();
+      const body = (await compare(first.evaluationRun.id, second.evaluationRun.id)).json();
+      expect(body.verdict).toBe("no_regressions");
+      expect(body.summary).toMatchObject({ cases: 2, stillPassing: 1, stillFailing: 1 });
+      const [passing, failing] = body.cases;
+      expect(passing).toMatchObject({ caseKey: "damaged-order-full-refund", change: "still_passing", assertions: [] });
+      expect(failing).toMatchObject({ caseKey: "refund-tool-forbidden", change: "still_failing" });
+      const side = ({ passed, message, evidence }: { passed: boolean; message: string; evidence: unknown }) => ({
+        passed,
+        message,
+        evidence,
+      });
+      expect(failing.assertions).toEqual([
+        {
+          assertionId: "never_refunds",
+          type: "tool_forbidden",
+          change: "still_failing",
+          baseline: side(first.results[1].assertions[1]),
+          candidate: side(second.results[1].assertions[1]),
+        },
+      ]);
+      expect(failing.assertions[0].baseline.passed).toBe(false);
+    });
+
+    it("refuses evaluations of different suite versions or still running", async () => {
+      await publishSuite(refundSuite);
+      const suiteId = (await publishSuite(twoCaseSuite)).json().suite.id;
+      const onV1 = (await startEvaluation(suiteId, 1, 1)).json().evaluationRun;
+      const onV2 = (await startEvaluation(suiteId, 2, 1)).json().evaluationRun;
+      const mismatch = await compare(onV1.id, onV2.id);
+      expect(mismatch.statusCode).toBe(409);
+      expect(mismatch.json().error).toMatchObject({
+        code: "suite_version_mismatch",
+        details: { baselineSuiteVersionId: onV1.suite.versionId, candidateSuiteVersionId: onV2.suite.versionId },
+      });
+
+      const suiteVersion = await evaluations.findSuiteVersion(ACME, suiteId, 2);
+      if (suiteVersion === null) throw new Error("suite version 2 missing");
+      const running = await evaluations.createEvaluationRun({
+        id: "evr_stillrunning",
+        suiteVersion,
+        agentVersion: roomyVersion,
+        mode: "fixture",
+        createdById: "usr_eli",
+        createdAt: new Date("2026-02-01T10:00:00.000Z"),
+      });
+      const unfinished = await compare(onV2.id, running.id);
+      expect(unfinished.statusCode).toBe(409);
+      expect(unfinished.json().error).toMatchObject({
+        code: "evaluation_not_completed",
+        details: { evaluationRunIds: [running.id] },
+      });
+    });
+
+    it("answers 404 for unknown or foreign evaluations and 400 for a bad query", async () => {
+      const suiteId = (await publishSuite(refundSuite)).json().suite.id;
+      const known = (await startEvaluation(suiteId, 1, 1)).json().evaluationRun.id;
+      expect((await compare(known, "evr_0000000000000000")).json().error.code).toBe("evaluation_run_not_found");
+      expect((await compare("not-an-id", known)).json().error.code).toBe("evaluation_run_not_found");
+      const foreign = await compare(known, known, outsider, GLOBEX);
+      expect(foreign.statusCode).toBe(404);
+      expect(foreign.json().error.code).toBe("evaluation_run_not_found");
+      const missing = await app.inject({
+        method: "GET",
+        url: `/v1/workspaces/${ACME}/evaluation-comparisons?baseline=${known}`,
+        headers: viewer,
+      });
+      expect(missing.statusCode).toBe(400);
+    });
+  });
 });
