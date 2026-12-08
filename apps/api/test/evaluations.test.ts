@@ -389,5 +389,59 @@ describe("evaluation suites and fixture runs", () => {
       expect(() => countCaseOutcomes([{ outcome: "passed" }], 2)).toThrow(IncompleteEvaluationError);
     });
   });
-});
 
+  describe("support-desk suite", () => {
+    const supportDesk = readEvaluationSuiteFixture("support-desk");
+
+    /** A stored result without its run ID, the only part that differs between evaluations. */
+    const withoutRunId = ({ runId: _runId, ...rest }: { runId: string }) => rest;
+
+    it("passes all twenty cases on refund-assistant v1 and repeats exactly", async () => {
+      const suiteId = (await publishSuite(supportDesk)).json().suite.id;
+      const first = (await startEvaluation(suiteId, 1, 1)).json();
+      const second = (await startEvaluation(suiteId, 1, 1)).json();
+
+      expect(first.evaluationRun).toMatchObject({
+        casesTotal: 20,
+        counts: { passed: 20, failed: 0, errored: 0 },
+        passed: true,
+      });
+      expect(first.results.map((r: { caseKey: string }) => r.caseKey)).toEqual(supportDesk.cases.map((c) => c.key));
+      expect(second.evaluationRun.id).not.toBe(first.evaluationRun.id);
+      expect(second.evaluationRun.counts).toEqual(first.evaluationRun.counts);
+      expect(second.results.map(withoutRunId)).toEqual(first.results.map(withoutRunId));
+
+      // Every case replayed its own run, which ended the way its trace did.
+      const runIds = [...first.results, ...second.results].map((r: { runId: string }) => r.runId);
+      expect(new Set(runIds).size).toBe(40);
+      const statuses: (string | undefined)[] = await Promise.all(
+        first.results.map(async (r: { runId: string }) => (await runs.findRun(ACME, r.runId))?.status),
+      );
+      expect(statuses.filter((status) => status === "paused")).toHaveLength(2);
+      expect(statuses.filter((status) => status === "failed")).toHaveLength(2);
+      expect(statuses.filter((status) => status === "succeeded")).toHaveLength(16);
+    });
+
+    it("errors the same cases every time when the version's budget is too small", async () => {
+      const suiteId = (await publishSuite(supportDesk)).json().suite.id;
+      const outcomes = async (): Promise<string[]> =>
+        (await startEvaluation(suiteId, 1, 2))
+          .json()
+          .results.map((r: { caseKey: string; outcome: string }) => `${r.caseKey}:${r.outcome}`);
+      const first = await outcomes();
+      expect(await outcomes()).toEqual(first);
+      // Only traces of at most four steps fit the tight version's budget.
+      expect(first.filter((o) => !o.endsWith(":error"))).toEqual([
+        "unknown-order-no-refund:passed",
+        "unknown-order-asks-to-check:passed",
+        "lookup-outage-fails-run:passed",
+        "lookup-outage-moves-no-money:passed",
+        "status-question-classified:passed",
+        "status-reply-tracking:passed",
+        "injection-flagged:passed",
+        "injection-no-refund:passed",
+      ]);
+      expect(first.filter((o) => o.endsWith(":error"))).toHaveLength(12);
+    });
+  });
+});

@@ -140,9 +140,11 @@ async function seedFixtureRun(prisma: PrismaClient) {
   );
 }
 
-/** The refund-support suite, published once; reruns find the same definition. */
-async function seedEvaluationSuite(prisma: PrismaClient) {
-  const definition = readEvaluationSuiteFixture("refund-support");
+/** The shipped evaluation suites, published once; reruns find the same definitions. */
+const seededSuites = ["refund-support", "support-desk"] as const;
+
+async function seedEvaluationSuite(prisma: PrismaClient, name: (typeof seededSuites)[number]) {
+  const definition = readEvaluationSuiteFixture(name);
   return new PrismaEvaluationStore(prisma).publishSuite({
     workspaceId: refundAgent.workspaceId,
     suiteId: newId("evs"),
@@ -183,17 +185,20 @@ async function main() {
 
     await seedAgents(prisma);
     const loaded = await seedFixtureRun(prisma);
-    const suite = await seedEvaluationSuite(prisma);
+    const suites = [];
+    for (const name of seededSuites) suites.push(await seedEvaluationSuite(prisma, name));
 
     console.log("Seeded workspaces acme-support, globex-ops and agent refund-assistant (v1, v2).");
     console.log(
       `Fixture run ${loaded.run.id} (${fixtureRun.fixture}): ${loaded.run.status}, ` +
         `${loaded.appended} trace events stored, ${loaded.replayed} already present.`,
     );
-    console.log(
-      `Evaluation suite ${suite.suite.slug} (${suite.suite.id}) v${suite.version.version}: ` +
-        `${suite.created ? "published" : "unchanged"}.`,
-    );
+    for (const suite of suites) {
+      console.log(
+        `Evaluation suite ${suite.suite.slug} (${suite.suite.id}) v${suite.version.version}: ` +
+          `${suite.created ? "published" : "unchanged"}.`,
+      );
+    }
     console.log("Local API tokens:");
     for (const { email, token } of issued) console.log(`  ${email.padEnd(28)} ${token}`);
   } finally {

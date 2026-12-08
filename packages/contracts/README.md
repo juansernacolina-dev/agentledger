@@ -133,6 +133,21 @@ a policy article the search returned"). `test/evaluation.test.ts` also breaks
 the trace on purpose — gate removed, invented citation, wrong types, failed
 last step — and checks which assertions fail and why.
 
+`fixtures/evaluations/support-desk.json` is the regression suite: twenty
+cases over ten recorded traces (`refund-eight-steps` plus nine shorter ones:
+a refund above the auto-approve limit that pauses for a person, a return
+outside the policy window, an unknown order number, an order service outage
+that fails the run, a delivery question, a partial refund for a missing
+item, a double charge escalated to billing, a message with injected
+instructions, and an address change that needs identity verification first).
+Each trace has two cases that check different behaviour, and every case uses
+the input its trace was recorded with. `test/support-desk.test.ts` checks
+that every case passes on its own trace, that evaluating again from a fresh
+parse and in reverse order gives byte-identical results, that no case also
+passes on another scenario's trace (so each one pins down its own
+behaviour), and that the fictional personal data in the traces never shows
+up in results.
+
 ## Fixtures
 
 `fixtures/runs/valid-*.json` must parse; each `invalid-*.json` must fail with

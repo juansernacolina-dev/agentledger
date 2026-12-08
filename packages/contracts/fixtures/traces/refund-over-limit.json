@@ -1,0 +1,168 @@
+{
+  "contractVersion": 1,
+  "name": "refund-over-limit",
+  "description": "Synthetic refund request for a damaged order worth more than the auto-approve limit: the approval gate asks for a human and the run pauses before any money moves.",
+  "budget": {
+    "maxSteps": 5,
+    "maxDurationMs": 10000,
+    "maxRetries": 0
+  },
+  "input": {
+    "orderNumber": "A-2051",
+    "channel": "email"
+  },
+  "events": [
+    {
+      "id": "evt_overlimit00",
+      "sequence": 0,
+      "type": "step_started",
+      "stepId": "step_classify",
+      "attempt": 1,
+      "offsetMs": 0,
+      "index": 0,
+      "kind": "model",
+      "name": "Classify request",
+      "input": {
+        "message": "Order A-2051 arrived with a cracked screen. I would like my money back. Reach me at lena.ortiz@example.test."
+      }
+    },
+    {
+      "id": "evt_overlimit01",
+      "sequence": 1,
+      "type": "step_finished",
+      "stepId": "step_classify",
+      "attempt": 1,
+      "offsetMs": 520,
+      "status": "ok",
+      "output": {
+        "intent": "refund_request",
+        "orderNumber": "A-2051",
+        "reason": "damaged_on_arrival"
+      }
+    },
+    {
+      "id": "evt_overlimit02",
+      "sequence": 2,
+      "type": "step_started",
+      "stepId": "step_lookuporder",
+      "attempt": 1,
+      "offsetMs": 520,
+      "index": 1,
+      "kind": "tool",
+      "name": "Look up order",
+      "tool": "lookup_order",
+      "input": {
+        "orderNumber": "A-2051"
+      }
+    },
+    {
+      "id": "evt_overlimit03",
+      "sequence": 3,
+      "type": "step_finished",
+      "stepId": "step_lookuporder",
+      "attempt": 1,
+      "offsetMs": 800,
+      "status": "ok",
+      "output": {
+        "order": {
+          "number": "A-2051",
+          "status": "delivered",
+          "deliveredOn": "2026-02-02",
+          "totalMinor": 12000,
+          "currency": "EUR"
+        }
+      }
+    },
+    {
+      "id": "evt_overlimit04",
+      "sequence": 4,
+      "type": "step_started",
+      "stepId": "step_searchpolicy",
+      "attempt": 1,
+      "offsetMs": 800,
+      "index": 2,
+      "kind": "retrieval",
+      "name": "Search refund policy",
+      "input": {
+        "query": "damaged item refund window"
+      }
+    },
+    {
+      "id": "evt_overlimit05",
+      "sequence": 5,
+      "type": "step_finished",
+      "stepId": "step_searchpolicy",
+      "attempt": 1,
+      "offsetMs": 1190,
+      "status": "ok",
+      "output": {
+        "articles": [
+          {
+            "id": "kb_damaged_items",
+            "title": "Damaged items",
+            "excerpt": "Items that arrive damaged can be refunded in full within 30 days of delivery."
+          }
+        ]
+      }
+    },
+    {
+      "id": "evt_overlimit06",
+      "sequence": 6,
+      "type": "step_started",
+      "stepId": "step_checkeligibility",
+      "attempt": 1,
+      "offsetMs": 1190,
+      "index": 3,
+      "kind": "model",
+      "name": "Check eligibility",
+      "input": {
+        "orderStatus": "delivered",
+        "daysSinceDelivery": 4,
+        "policyArticle": "kb_damaged_items",
+        "totalMinor": 12000
+      }
+    },
+    {
+      "id": "evt_overlimit07",
+      "sequence": 7,
+      "type": "step_finished",
+      "stepId": "step_checkeligibility",
+      "attempt": 1,
+      "offsetMs": 1890,
+      "status": "ok",
+      "output": {
+        "eligible": true,
+        "refundMinor": 12000,
+        "citation": "kb_damaged_items"
+      }
+    },
+    {
+      "id": "evt_overlimit08",
+      "sequence": 8,
+      "type": "step_started",
+      "stepId": "step_approvalgate",
+      "attempt": 1,
+      "offsetMs": 1890,
+      "index": 4,
+      "kind": "decision",
+      "name": "Approval gate",
+      "input": {
+        "refundMinor": 12000,
+        "autoApproveLimitMinor": 5000
+      }
+    },
+    {
+      "id": "evt_overlimit09",
+      "sequence": 9,
+      "type": "step_finished",
+      "stepId": "step_approvalgate",
+      "attempt": 1,
+      "offsetMs": 1895,
+      "status": "pending_approval",
+      "output": {
+        "requiresHumanApproval": true,
+        "rule": "refund above the auto-approve limit"
+      }
+    }
+  ]
+}

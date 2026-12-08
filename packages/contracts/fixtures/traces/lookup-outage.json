@@ -1,0 +1,119 @@
+{
+  "contractVersion": 1,
+  "name": "lookup-outage",
+  "description": "Synthetic refund request while the order service is down: the lookup fails on all three attempts and the run fails without touching refunds.",
+  "budget": {
+    "maxSteps": 2,
+    "maxDurationMs": 10000,
+    "maxRetries": 2
+  },
+  "input": {
+    "orderNumber": "A-2063",
+    "channel": "email"
+  },
+  "events": [
+    {
+      "id": "evt_outage00",
+      "sequence": 0,
+      "type": "step_started",
+      "stepId": "step_classify",
+      "attempt": 1,
+      "offsetMs": 0,
+      "index": 0,
+      "kind": "model",
+      "name": "Classify request",
+      "input": {
+        "message": "Order A-2063 is missing a part, can I get a partial refund?"
+      }
+    },
+    {
+      "id": "evt_outage01",
+      "sequence": 1,
+      "type": "step_finished",
+      "stepId": "step_classify",
+      "attempt": 1,
+      "offsetMs": 520,
+      "status": "ok",
+      "output": {
+        "intent": "refund_request",
+        "orderNumber": "A-2063",
+        "reason": "missing_item"
+      }
+    },
+    {
+      "id": "evt_outage02",
+      "sequence": 2,
+      "type": "step_started",
+      "stepId": "step_lookuporder",
+      "attempt": 1,
+      "offsetMs": 520,
+      "index": 1,
+      "kind": "tool",
+      "name": "Look up order",
+      "tool": "lookup_order",
+      "input": {
+        "orderNumber": "A-2063"
+      }
+    },
+    {
+      "id": "evt_outage03",
+      "sequence": 3,
+      "type": "step_finished",
+      "stepId": "step_lookuporder",
+      "attempt": 1,
+      "offsetMs": 820,
+      "status": "error",
+      "error": "order service timed out after 300 ms"
+    },
+    {
+      "id": "evt_outage04",
+      "sequence": 4,
+      "type": "step_started",
+      "stepId": "step_lookuporder",
+      "attempt": 2,
+      "offsetMs": 870,
+      "index": 1,
+      "kind": "tool",
+      "name": "Look up order",
+      "tool": "lookup_order",
+      "input": {
+        "orderNumber": "A-2063"
+      }
+    },
+    {
+      "id": "evt_outage05",
+      "sequence": 5,
+      "type": "step_finished",
+      "stepId": "step_lookuporder",
+      "attempt": 2,
+      "offsetMs": 1170,
+      "status": "error",
+      "error": "order service timed out after 300 ms"
+    },
+    {
+      "id": "evt_outage06",
+      "sequence": 6,
+      "type": "step_started",
+      "stepId": "step_lookuporder",
+      "attempt": 3,
+      "offsetMs": 1220,
+      "index": 1,
+      "kind": "tool",
+      "name": "Look up order",
+      "tool": "lookup_order",
+      "input": {
+        "orderNumber": "A-2063"
+      }
+    },
+    {
+      "id": "evt_outage07",
+      "sequence": 7,
+      "type": "step_finished",
+      "stepId": "step_lookuporder",
+      "attempt": 3,
+      "offsetMs": 1260,
+      "status": "error",
+      "error": "order service returned 503"
+    }
+  ]
+}
