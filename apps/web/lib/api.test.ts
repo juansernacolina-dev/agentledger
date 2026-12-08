@@ -38,6 +38,21 @@ describe("createApiClient", () => {
     expect(fetchImpl.mock.calls[0]?.[0]).toBe("http://api.test/v1/workspaces/ws_acme000001/runs");
   });
 
+  it("asks for the evaluation list and a comparison of two evaluations", async () => {
+    const fetchImpl = vi.fn(async (input: string, _init?: RequestInit) =>
+      json(200, input.includes("comparisons") ? { verdict: "no_regressions", cases: [] } : { evaluationRuns: [] }),
+    );
+    const client = createApiClient(config, fetchImpl);
+
+    expect(await client.listEvaluationRuns("ws_acme000001")).toEqual([]);
+    await client.compareEvaluations("ws_acme000001", "evr_aaa111", "evr_bbb222");
+
+    expect(fetchImpl.mock.calls.map((call) => call[0])).toEqual([
+      "http://api.test/v1/workspaces/ws_acme000001/evaluation-runs?limit=50",
+      "http://api.test/v1/workspaces/ws_acme000001/evaluation-comparisons?baseline=evr_aaa111&candidate=evr_bbb222",
+    ]);
+  });
+
   it("turns the error envelope into an ApiError", async () => {
     const fetchImpl = vi.fn(async () =>
       json(404, { error: { code: "workspace_not_found", message: "Workspace not found." } }),
