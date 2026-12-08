@@ -20,28 +20,33 @@ enum WorkspaceRole {
 }
 
 model Workspace {
-  id          String            @id
-  slug        String            @unique
-  name        String
-  createdAt   DateTime          @default(now()) @map("created_at")
-  memberships Membership[]
-  agents      AgentDefinition[]
-  versions    AgentVersion[]
-  runs        AgentRun[]
+  id               String            @id
+  slug             String            @unique
+  name             String
+  createdAt        DateTime          @default(now()) @map("created_at")
+  memberships      Membership[]
+  agents           AgentDefinition[]
+  versions         AgentVersion[]
+  runs             AgentRun[]
+  evaluationSuites EvaluationSuite[]
+  evaluationRuns   EvaluationRun[]
 
   @@map("workspaces")
 }
 
 model User {
-  id          String            @id
-  email       String            @unique
-  displayName String            @map("display_name")
-  createdAt   DateTime          @default(now()) @map("created_at")
-  memberships Membership[]
-  apiTokens   ApiToken[]
-  agents      AgentDefinition[]
-  versions    AgentVersion[]
-  runs        AgentRun[]
+  id                      String                   @id
+  email                   String                   @unique
+  displayName             String                   @map("display_name")
+  createdAt               DateTime                 @default(now()) @map("created_at")
+  memberships             Membership[]
+  apiTokens               ApiToken[]
+  agents                  AgentDefinition[]
+  versions                AgentVersion[]
+  runs                    AgentRun[]
+  evaluationSuites        EvaluationSuite[]
+  evaluationSuiteVersions EvaluationSuiteVersion[]
+  evaluationRuns          EvaluationRun[]
 
   @@map("users")
 }
@@ -96,20 +101,21 @@ model AgentDefinition {
 /// rejects UPDATE and DELETE (see the migration), so runs can always point at
 /// exactly what was executed.
 model AgentVersion {
-  id          String          @id
-  workspaceId String          @map("workspace_id")
-  agentId     String          @map("agent_id")
-  version     Int
-  config      Json
+  id             String          @id
+  workspaceId    String          @map("workspace_id")
+  agentId        String          @map("agent_id")
+  version        Int
+  config         Json
   /// SHA-256 of the canonical (key-sorted) JSON of `config`.
-  configHash  String          @map("config_hash")
-  notes       String?
-  createdById String          @map("created_by_id")
-  createdAt   DateTime        @default(now()) @map("created_at")
-  workspace   Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
-  agent       AgentDefinition @relation(fields: [agentId, workspaceId], references: [id, workspaceId], onDelete: Restrict)
-  createdBy   User            @relation(fields: [createdById], references: [id], onDelete: Restrict)
-  runs        AgentRun[]
+  configHash     String          @map("config_hash")
+  notes          String?
+  createdById    String          @map("created_by_id")
+  createdAt      DateTime        @default(now()) @map("created_at")
+  workspace      Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+  agent          AgentDefinition @relation(fields: [agentId, workspaceId], references: [id, workspaceId], onDelete: Restrict)
+  createdBy      User            @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  runs           AgentRun[]
+  evaluationRuns EvaluationRun[]
 
   @@unique([agentId, version])
   @@unique([id, workspaceId])
@@ -140,24 +146,25 @@ enum TimingSource {
 /// `finished_at` change, along the transitions in the run contract, and
 /// rejects DELETE.
 model AgentRun {
-  id             String       @id
-  workspaceId    String       @map("workspace_id")
-  agentId        String       @map("agent_id")
-  agentVersionId String       @map("agent_version_id")
-  status         RunStatus    @default(queued)
-  timingSource   TimingSource @map("timing_source")
+  id             String                 @id
+  workspaceId    String                 @map("workspace_id")
+  agentId        String                 @map("agent_id")
+  agentVersionId String                 @map("agent_version_id")
+  status         RunStatus              @default(queued)
+  timingSource   TimingSource           @map("timing_source")
   /// Copied from the version config when the run is created.
   budget         Json
   input          Json
-  failureReason  String?      @map("failure_reason")
-  createdById    String       @map("created_by_id")
-  createdAt      DateTime     @default(now()) @map("created_at")
-  startedAt      DateTime?    @map("started_at")
-  finishedAt     DateTime?    @map("finished_at")
-  workspace      Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
-  agentVersion   AgentVersion @relation(fields: [agentVersionId, agentId, workspaceId], references: [id, agentId, workspaceId], onDelete: Restrict)
-  createdBy      User         @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  failureReason  String?                @map("failure_reason")
+  createdById    String                 @map("created_by_id")
+  createdAt      DateTime               @default(now()) @map("created_at")
+  startedAt      DateTime?              @map("started_at")
+  finishedAt     DateTime?              @map("finished_at")
+  workspace      Workspace              @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+  agentVersion   AgentVersion           @relation(fields: [agentVersionId, agentId, workspaceId], references: [id, agentId, workspaceId], onDelete: Restrict)
+  createdBy      User                   @relation(fields: [createdById], references: [id], onDelete: Restrict)
   traceEvents    TraceEvent[]
+  caseResults    EvaluationCaseResult[]
 
   @@unique([id, workspaceId])
   @@index([workspaceId, createdAt(sort: Desc), id(sort: Desc)])
@@ -199,4 +206,118 @@ model TraceEvent {
   @@index([runId, stepId])
   @@index([workspaceId])
   @@map("trace_events")
+}
+
+/// A named evaluation suite in a workspace. Its cases live in versions.
+model EvaluationSuite {
+  id          String                   @id
+  workspaceId String                   @map("workspace_id")
+  slug        String
+  name        String
+  createdById String                   @map("created_by_id")
+  createdAt   DateTime                 @default(now()) @map("created_at")
+  workspace   Workspace                @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+  createdBy   User                     @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  versions    EvaluationSuiteVersion[]
+
+  @@unique([workspaceId, slug])
+  @@unique([id, workspaceId])
+  @@index([createdById])
+  @@map("evaluation_suites")
+}
+
+/// An immutable, numbered suite definition (the contract's EvaluationSuite).
+/// A trigger rejects UPDATE and DELETE, so stored results always point at the
+/// exact cases and assertions they were judged by.
+model EvaluationSuiteVersion {
+  id             String          @id
+  workspaceId    String          @map("workspace_id")
+  suiteId        String          @map("suite_id")
+  version        Int
+  definition     Json
+  /// SHA-256 of the canonical (key-sorted) JSON of `definition`.
+  definitionHash String          @map("definition_hash")
+  caseCount      Int             @map("case_count")
+  createdById    String          @map("created_by_id")
+  createdAt      DateTime        @default(now()) @map("created_at")
+  suite          EvaluationSuite @relation(fields: [suiteId, workspaceId], references: [id, workspaceId], onDelete: Restrict)
+  createdBy      User            @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  runs           EvaluationRun[]
+
+  @@unique([suiteId, version])
+  @@unique([id, workspaceId])
+  @@index([workspaceId])
+  @@index([createdById])
+  @@map("evaluation_suite_versions")
+}
+
+enum EvaluationRunStatus {
+  running
+  completed
+}
+
+enum EvaluationMode {
+  fixture
+}
+
+/// One evaluation of an exact agent version against an exact suite version.
+/// A trigger only lets a running evaluation complete once, with its counts.
+model EvaluationRun {
+  id             String                 @id
+  workspaceId    String                 @map("workspace_id")
+  suiteVersionId String                 @map("suite_version_id")
+  agentId        String                 @map("agent_id")
+  agentVersionId String                 @map("agent_version_id")
+  mode           EvaluationMode
+  status         EvaluationRunStatus    @default(running)
+  casesTotal     Int                    @map("cases_total")
+  casesPassed    Int?                   @map("cases_passed")
+  casesFailed    Int?                   @map("cases_failed")
+  casesErrored   Int?                   @map("cases_errored")
+  createdById    String                 @map("created_by_id")
+  createdAt      DateTime               @default(now()) @map("created_at")
+  finishedAt     DateTime?              @map("finished_at")
+  workspace      Workspace              @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+  suiteVersion   EvaluationSuiteVersion @relation(fields: [suiteVersionId, workspaceId], references: [id, workspaceId], onDelete: Restrict)
+  agentVersion   AgentVersion           @relation(fields: [agentVersionId, agentId, workspaceId], references: [id, agentId, workspaceId], onDelete: Restrict)
+  createdBy      User                   @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  caseResults    EvaluationCaseResult[]
+
+  @@unique([id, workspaceId])
+  @@index([workspaceId, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([suiteVersionId])
+  @@index([agentVersionId, agentId, workspaceId])
+  @@index([createdById])
+  @@map("evaluation_runs")
+}
+
+enum EvaluationCaseOutcome {
+  passed
+  failed
+  error
+}
+
+/// The stored result of one case: the agent run it judged and every
+/// assertion result with its evidence. Append-only (trigger), one per case.
+model EvaluationCaseResult {
+  evaluationRunId  String                @map("evaluation_run_id")
+  caseKey          String                @map("case_key")
+  workspaceId      String                @map("workspace_id")
+  position         Int
+  runId            String                @map("run_id")
+  outcome          EvaluationCaseOutcome
+  assertionsPassed Int                   @map("assertions_passed")
+  assertionsFailed Int                   @map("assertions_failed")
+  assertions       Json
+  error            Json?
+  createdAt        DateTime              @default(now()) @map("created_at")
+  evaluationRun    EvaluationRun         @relation(fields: [evaluationRunId, workspaceId], references: [id, workspaceId], onDelete: Restrict)
+  run              AgentRun              @relation(fields: [runId, workspaceId], references: [id, workspaceId], onDelete: Restrict)
+
+  @@id([evaluationRunId, caseKey])
+  @@unique([evaluationRunId, position])
+  @@unique([runId])
+  @@index([runId, workspaceId])
+  @@index([workspaceId])
+  @@map("evaluation_case_results")
 }

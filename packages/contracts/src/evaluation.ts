@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { JsonObject, JsonValue } from "./redaction.js";
 import { RunStatusSchema, type ContractIssue, type RunStatus } from "./run.js";
 import { JsonValueSchema, ToolNameSchema, TracePayloadSchema, type TraceEvent } from "./trace.js";
+import { TraceFixtureNameSchema } from "./trace-fixture.js";
 import { buildTraceWaterfall, type WaterfallStep } from "./waterfall.js";
 
 /**
@@ -157,6 +158,12 @@ export const EvaluationCaseSchema = z
     title: z.string().trim().min(1).max(200),
     /** The run input given to the agent for this case. */
     input: TracePayloadSchema,
+    /**
+     * A trace fixture shipped with the contracts package that stands in for
+     * the agent in fixture evaluations: its recorded trace is replayed as the
+     * case's run, so the suite can be checked without calling a model.
+     */
+    fixture: TraceFixtureNameSchema.optional(),
     assertions: z.array(AssertionSchema).min(1).max(MAX_CASE_ASSERTIONS),
   })
   .strict()

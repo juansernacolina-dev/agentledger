@@ -26,7 +26,18 @@ import {
   type UserRecord,
   type WorkspaceRecord,
   type WorkspaceStore,
+  EvaluationRunNotRunningError,
+  type CreateEvaluationRunInput,
+  type EvaluationCaseResultRecord,
+  type EvaluationRunRecord,
+  type EvaluationStore,
+  type EvaluationSuiteRecord,
+  type EvaluationSuiteVersionRecord,
+  type PublishSuiteInput,
+  type PublishSuiteResult,
+  type RecordCaseResultInput,
 } from "./types.js";
+import { countCaseOutcomes } from "../evaluations/outcome.js";
 
 /**
  * In-memory store with the same behaviour as the Prisma store. Used by route
@@ -289,5 +300,173 @@ export class InMemoryTraceStore implements TraceStore {
     const appended = structuredClone(plan.insert);
     this.events.set(run.id, [...existing, ...appended]);
     return { appended: structuredClone(appended), replayed: plan.replayed, nextSequence: existing.length + appended.length };
+  }
+}
+
+/** In-memory evaluation store with the same rules as the Prisma store. */
+export class InMemoryEvaluationStore implements EvaluationStore {
+  private readonly suites = new Map<string, Omit<EvaluationSuiteRecord, "latestVersion">>();
+  private readonly versions: EvaluationSuiteVersionRecord[] = [];
+  private readonly evaluationRuns = new Map<string, EvaluationRunRecord>();
+  private readonly results = new Map<string, EvaluationCaseResultRecord[]>();
+
+  async listSuites(workspaceId: string): Promise<EvaluationSuiteRecord[]> {
+    return [...this.suites.values()]
+      .filter((suite) => suite.workspaceId === workspaceId)
+      .sort((a, b) => a.slug.localeCompare(b.slug))
+      .map((suite) => this.withLatest(suite));
+  }
+
+  async findSuite(workspaceId: string, suiteId: string): Promise<EvaluationSuiteRecord | null> {
+    const suite = this.suites.get(suiteId);
+    return suite === undefined || suite.workspaceId !== workspaceId ? null : this.withLatest(suite);
+  }
+
+  async publishSuite(input: PublishSuiteInput): Promise<PublishSuiteResult> {
+    let suite = [...this.suites.values()].find(
+      (candidate) => candidate.workspaceId === input.workspaceId && candidate.slug === input.definition.slug,
+    );
+    if (suite === undefined) {
+      suite = {
+        id: input.suiteId,
+        workspaceId: input.workspaceId,
+        slug: input.definition.slug,
+        name: input.definition.name,
+        createdById: input.createdById,
+        createdAt: new Date(),
+      };
+      this.suites.set(suite.id, suite);
+    }
+    const latest = this.latestOf(suite.id);
+    if (latest !== null && latest.definitionHash === input.definitionHash) {
+      return { suite: this.withLatest(suite), version: structuredClone(latest), created: false };
+    }
+    const version: EvaluationSuiteVersionRecord = {
+      id: input.versionId,
+      workspaceId: input.workspaceId,
+      suiteId: suite.id,
+      version: (latest?.version ?? 0) + 1,
+      definition: structuredClone(input.definition),
+      definitionHash: input.definitionHash,
+      caseCount: input.definition.cases.length,
+      createdById: input.createdById,
+      createdAt: new Date(),
+    };
+    this.versions.push(version);
+    return { suite: this.withLatest(suite), version: structuredClone(version), created: true };
+  }
+
+  async listSuiteVersions(workspaceId: string, suiteId: string): Promise<EvaluationSuiteVersionRecord[]> {
+    return this.versions
+      .filter((v) => v.workspaceId === workspaceId && v.suiteId === suiteId)
+      .sort((a, b) => b.version - a.version)
+      .map((v) => structuredClone(v));
+  }
+
+  async findSuiteVersion(
+    workspaceId: string,
+    suiteId: string,
+    version: number,
+  ): Promise<EvaluationSuiteVersionRecord | null> {
+    const found = this.versions.find(
+      (v) => v.workspaceId === workspaceId && v.suiteId === suiteId && v.version === version,
+    );
+    return found === undefined ? null : structuredClone(found);
+  }
+
+  async createEvaluationRun(input: CreateEvaluationRunInput): Promise<EvaluationRunRecord> {
+    if (this.evaluationRuns.has(input.id)) throw new Error(`duplicate evaluation run id ${input.id}`);
+    const { suiteVersion, agentVersion } = input;
+    if (suiteVersion.workspaceId !== agentVersion.workspaceId) {
+      throw new Error("suite version and agent version belong to different workspaces");
+    }
+    const record: EvaluationRunRecord = {
+      id: input.id,
+      workspaceId: suiteVersion.workspaceId,
+      suiteId: suiteVersion.suiteId,
+      suiteVersionId: suiteVersion.id,
+      suiteVersion: suiteVersion.version,
+      agentId: agentVersion.agentId,
+      agentVersionId: agentVersion.id,
+      agentVersion: agentVersion.version,
+      mode: input.mode,
+      status: "running",
+      casesTotal: suiteVersion.caseCount,
+      counts: null,
+      createdById: input.createdById,
+      createdAt: input.createdAt,
+      finishedAt: null,
+    };
+    this.evaluationRuns.set(record.id, record);
+    this.results.set(record.id, []);
+    return structuredClone(record);
+  }
+
+  async findEvaluationRun(workspaceId: string, evaluationRunId: string): Promise<EvaluationRunRecord | null> {
+    const found = this.evaluationRuns.get(evaluationRunId);
+    return found === undefined || found.workspaceId !== workspaceId ? null : structuredClone(found);
+  }
+
+  async listEvaluationRuns(workspaceId: string, limit: number): Promise<EvaluationRunRecord[]> {
+    return [...this.evaluationRuns.values()]
+      .filter((run) => run.workspaceId === workspaceId)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+      .slice(0, limit)
+      .map((run) => structuredClone(run));
+  }
+
+  async listCaseResults(workspaceId: string, evaluationRunId: string): Promise<EvaluationCaseResultRecord[]> {
+    if ((await this.findEvaluationRun(workspaceId, evaluationRunId)) === null) return [];
+    return structuredClone(this.results.get(evaluationRunId) ?? []).sort((a, b) => a.position - b.position);
+  }
+
+  async recordCaseResult(input: RecordCaseResultInput): Promise<EvaluationCaseResultRecord> {
+    const run = this.evaluationRuns.get(input.evaluationRunId);
+    if (run === undefined || run.workspaceId !== input.workspaceId) {
+      throw new Error(`unknown evaluation run ${input.evaluationRunId}`);
+    }
+    const stored = this.results.get(run.id) ?? [];
+    const existing = stored.find((result) => result.caseKey === input.caseKey);
+    if (existing !== undefined) return structuredClone(existing);
+    if (run.status !== "running") throw new EvaluationRunNotRunningError(run.id);
+    const record: EvaluationCaseResultRecord = {
+      evaluationRunId: input.evaluationRunId,
+      caseKey: input.caseKey,
+      position: input.position,
+      runId: input.runId,
+      outcome: input.outcome,
+      assertions: structuredClone(input.assertions),
+      summary: { ...input.summary },
+      error: structuredClone(input.error),
+      createdAt: new Date(),
+    };
+    stored.push(record);
+    this.results.set(run.id, stored);
+    return structuredClone(record);
+  }
+
+  async completeEvaluationRun(workspaceId: string, evaluationRunId: string, at: Date): Promise<EvaluationRunRecord> {
+    const run = this.evaluationRuns.get(evaluationRunId);
+    if (run === undefined || run.workspaceId !== workspaceId) {
+      throw new Error(`unknown evaluation run ${evaluationRunId}`);
+    }
+    if (run.status === "running") {
+      const counts = countCaseOutcomes(this.results.get(run.id) ?? [], run.casesTotal);
+      Object.assign(run, { status: "completed", counts, finishedAt: at });
+    }
+    return structuredClone(run);
+  }
+
+  private latestOf(suiteId: string): EvaluationSuiteVersionRecord | null {
+    return this.versions
+      .filter((v) => v.suiteId === suiteId)
+      .reduce<EvaluationSuiteVersionRecord | null>(
+        (latest, v) => (latest === null || v.version > latest.version ? v : latest),
+        null,
+      );
+  }
+
+  private withLatest(suite: Omit<EvaluationSuiteRecord, "latestVersion">): EvaluationSuiteRecord {
+    return { ...suite, latestVersion: this.latestOf(suite.id)?.version ?? 0 };
   }
 }

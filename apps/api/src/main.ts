@@ -1,6 +1,12 @@
 import { PrismaClient } from "@prisma/client";
 import { buildServer } from "./server.js";
-import { PrismaAgentStore, PrismaRunStore, PrismaTraceStore, PrismaWorkspaceStore } from "./store/prisma.js";
+import {
+  PrismaAgentStore,
+  PrismaEvaluationStore,
+  PrismaRunStore,
+  PrismaTraceStore,
+  PrismaWorkspaceStore,
+} from "./store/prisma.js";
 
 const prisma = new PrismaClient();
 const app = buildServer({
@@ -8,6 +14,7 @@ const app = buildServer({
   agents: new PrismaAgentStore(prisma),
   runs: new PrismaRunStore(prisma),
   traces: new PrismaTraceStore(prisma),
+  evaluations: new PrismaEvaluationStore(prisma),
 });
 
 app.addHook("onClose", async () => {

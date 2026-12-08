@@ -1,4 +1,11 @@
-import type { AgentVersionConfig, Redaction, RunBudget, TraceEvent } from "@agentledger/contracts";
+import type {
+  AgentVersionConfig,
+  AssertionResult,
+  EvaluationSuite,
+  Redaction,
+  RunBudget,
+  TraceEvent,
+} from "@agentledger/contracts";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { nextVersionNumber } from "../agents/publish.js";
 import { applyTransition } from "../runs/lifecycle.js";
@@ -26,7 +33,19 @@ import {
   type UserRecord,
   type WorkspaceRecord,
   type WorkspaceStore,
+  EvaluationRunNotRunningError,
+  type CaseError,
+  type CreateEvaluationRunInput,
+  type EvaluationCaseResultRecord,
+  type EvaluationRunRecord,
+  type EvaluationStore,
+  type EvaluationSuiteRecord,
+  type EvaluationSuiteVersionRecord,
+  type PublishSuiteInput,
+  type PublishSuiteResult,
+  type RecordCaseResultInput,
 } from "./types.js";
+import { countCaseOutcomes } from "../evaluations/outcome.js";
 
 const userFields = { id: true, email: true, displayName: true } as const;
 const workspaceFields = { id: true, slug: true, name: true, createdAt: true } as const;
@@ -392,6 +411,299 @@ export class PrismaTraceStore implements TraceStore {
         });
       }
       return { appended: plan.insert, replayed: plan.replayed, nextSequence: existing.length + plan.insert.length };
+    });
+  }
+}
+
+const suiteFields = {
+  id: true,
+  workspaceId: true,
+  slug: true,
+  name: true,
+  createdById: true,
+  createdAt: true,
+  versions: { select: { version: true }, orderBy: { version: "desc" }, take: 1 },
+} as const satisfies Prisma.EvaluationSuiteSelect;
+
+const suiteVersionFields = {
+  id: true,
+  workspaceId: true,
+  suiteId: true,
+  version: true,
+  definition: true,
+  definitionHash: true,
+  caseCount: true,
+  createdById: true,
+  createdAt: true,
+} as const satisfies Prisma.EvaluationSuiteVersionSelect;
+
+const evaluationRunFields = {
+  id: true,
+  workspaceId: true,
+  suiteVersionId: true,
+  agentId: true,
+  agentVersionId: true,
+  mode: true,
+  status: true,
+  casesTotal: true,
+  casesPassed: true,
+  casesFailed: true,
+  casesErrored: true,
+  createdById: true,
+  createdAt: true,
+  finishedAt: true,
+  suiteVersion: { select: { suiteId: true, version: true } },
+  agentVersion: { select: { version: true } },
+} as const satisfies Prisma.EvaluationRunSelect;
+
+const caseResultFields = {
+  evaluationRunId: true,
+  caseKey: true,
+  position: true,
+  runId: true,
+  outcome: true,
+  assertionsPassed: true,
+  assertionsFailed: true,
+  assertions: true,
+  error: true,
+  createdAt: true,
+} as const satisfies Prisma.EvaluationCaseResultSelect;
+
+type SuiteRow = Prisma.EvaluationSuiteGetPayload<{ select: typeof suiteFields }>;
+type SuiteVersionRow = Prisma.EvaluationSuiteVersionGetPayload<{ select: typeof suiteVersionFields }>;
+type EvaluationRunRow = Prisma.EvaluationRunGetPayload<{ select: typeof evaluationRunFields }>;
+type CaseResultRow = Prisma.EvaluationCaseResultGetPayload<{ select: typeof caseResultFields }>;
+
+function toSuiteRecord({ versions, ...suite }: SuiteRow): EvaluationSuiteRecord {
+  return { ...suite, latestVersion: versions[0]?.version ?? 0 };
+}
+
+/** Definitions were validated against the evaluation contract before they were stored. */
+function toSuiteVersionRecord(row: SuiteVersionRow): EvaluationSuiteVersionRecord {
+  return { ...row, definition: row.definition as unknown as EvaluationSuite };
+}
+
+function toEvaluationRunRecord(row: EvaluationRunRow): EvaluationRunRecord {
+  const { suiteVersion, agentVersion, casesPassed, casesFailed, casesErrored, ...rest } = row;
+  return {
+    ...rest,
+    suiteId: suiteVersion.suiteId,
+    suiteVersion: suiteVersion.version,
+    agentVersion: agentVersion.version,
+    counts:
+      casesPassed === null || casesFailed === null || casesErrored === null
+        ? null
+        : { passed: casesPassed, failed: casesFailed, errored: casesErrored },
+  };
+}
+
+function toCaseResultRecord(row: CaseResultRow): EvaluationCaseResultRecord {
+  const { assertionsPassed, assertionsFailed, assertions, error, ...rest } = row;
+  return {
+    ...rest,
+    assertions: assertions as unknown as AssertionResult[],
+    summary: { passed: assertionsPassed, failed: assertionsFailed },
+    error: error as unknown as CaseError | null,
+  };
+}
+
+export class PrismaEvaluationStore implements EvaluationStore {
+  constructor(private readonly prisma: PrismaClient) {}
+
+  async listSuites(workspaceId: string): Promise<EvaluationSuiteRecord[]> {
+    const rows = await this.prisma.evaluationSuite.findMany({
+      where: { workspaceId },
+      select: suiteFields,
+      orderBy: { slug: "asc" },
+    });
+    return rows.map(toSuiteRecord);
+  }
+
+  async findSuite(workspaceId: string, suiteId: string): Promise<EvaluationSuiteRecord | null> {
+    const row = await this.prisma.evaluationSuite.findUnique({
+      where: { id_workspaceId: { id: suiteId, workspaceId } },
+      select: suiteFields,
+    });
+    return row === null ? null : toSuiteRecord(row);
+  }
+
+  async publishSuite(input: PublishSuiteInput): Promise<PublishSuiteResult> {
+    const { workspaceId, definition } = input;
+    return this.prisma.$transaction(async (tx) => {
+      // Create the suite if the slug is new; a concurrent first publish of the
+      // same slug skips the insert and both continue on the one row.
+      await tx.$executeRaw`
+        INSERT INTO evaluation_suites (id, workspace_id, slug, name, created_by_id)
+        VALUES (${input.suiteId}, ${workspaceId}, ${definition.slug}, ${definition.name}, ${input.createdById})
+        ON CONFLICT (workspace_id, slug) DO NOTHING`;
+      // Lock the suite so concurrent publishes get consecutive version numbers.
+      const locked = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM evaluation_suites
+        WHERE workspace_id = ${workspaceId} AND slug = ${definition.slug}
+        FOR UPDATE`;
+      const suiteId = locked[0]?.id;
+      if (suiteId === undefined) throw new Error(`suite ${definition.slug} vanished`);
+
+      const latest = await tx.evaluationSuiteVersion.findFirst({
+        where: { suiteId, workspaceId },
+        select: suiteVersionFields,
+        orderBy: { version: "desc" },
+      });
+      let created = false;
+      let version: SuiteVersionRow;
+      if (latest !== null && latest.definitionHash === input.definitionHash) {
+        version = latest;
+      } else {
+        version = await tx.evaluationSuiteVersion.create({
+          data: {
+            id: input.versionId,
+            workspaceId,
+            suiteId,
+            version: (latest?.version ?? 0) + 1,
+            definition: definition as unknown as Prisma.InputJsonObject,
+            definitionHash: input.definitionHash,
+            caseCount: definition.cases.length,
+            createdById: input.createdById,
+          },
+          select: suiteVersionFields,
+        });
+        created = true;
+      }
+      const suite = await tx.evaluationSuite.findUniqueOrThrow({ where: { id: suiteId }, select: suiteFields });
+      return { suite: toSuiteRecord(suite), version: toSuiteVersionRecord(version), created };
+    });
+  }
+
+  async listSuiteVersions(workspaceId: string, suiteId: string): Promise<EvaluationSuiteVersionRecord[]> {
+    const rows = await this.prisma.evaluationSuiteVersion.findMany({
+      where: { workspaceId, suiteId },
+      select: suiteVersionFields,
+      orderBy: { version: "desc" },
+    });
+    return rows.map(toSuiteVersionRecord);
+  }
+
+  async findSuiteVersion(
+    workspaceId: string,
+    suiteId: string,
+    version: number,
+  ): Promise<EvaluationSuiteVersionRecord | null> {
+    const row = await this.prisma.evaluationSuiteVersion.findFirst({
+      where: { workspaceId, suiteId, version },
+      select: suiteVersionFields,
+    });
+    return row === null ? null : toSuiteVersionRecord(row);
+  }
+
+  async createEvaluationRun(input: CreateEvaluationRunInput): Promise<EvaluationRunRecord> {
+    // The composite foreign keys reject versions from another workspace.
+    const row = await this.prisma.evaluationRun.create({
+      data: {
+        id: input.id,
+        workspaceId: input.suiteVersion.workspaceId,
+        suiteVersionId: input.suiteVersion.id,
+        agentId: input.agentVersion.agentId,
+        agentVersionId: input.agentVersion.id,
+        mode: input.mode,
+        casesTotal: input.suiteVersion.caseCount,
+        createdById: input.createdById,
+        createdAt: input.createdAt,
+      },
+      select: evaluationRunFields,
+    });
+    return toEvaluationRunRecord(row);
+  }
+
+  async findEvaluationRun(workspaceId: string, evaluationRunId: string): Promise<EvaluationRunRecord | null> {
+    const row = await this.prisma.evaluationRun.findUnique({
+      where: { id_workspaceId: { id: evaluationRunId, workspaceId } },
+      select: evaluationRunFields,
+    });
+    return row === null ? null : toEvaluationRunRecord(row);
+  }
+
+  async listEvaluationRuns(workspaceId: string, limit: number): Promise<EvaluationRunRecord[]> {
+    const rows = await this.prisma.evaluationRun.findMany({
+      where: { workspaceId },
+      select: evaluationRunFields,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: limit,
+    });
+    return rows.map(toEvaluationRunRecord);
+  }
+
+  async listCaseResults(workspaceId: string, evaluationRunId: string): Promise<EvaluationCaseResultRecord[]> {
+    const rows = await this.prisma.evaluationCaseResult.findMany({
+      where: { workspaceId, evaluationRunId },
+      select: caseResultFields,
+      orderBy: { position: "asc" },
+    });
+    return rows.map(toCaseResultRecord);
+  }
+
+  async recordCaseResult(input: RecordCaseResultInput): Promise<EvaluationCaseResultRecord> {
+    return this.prisma.$transaction(async (tx) => {
+      // Share-lock the evaluation so it cannot complete while a result is added.
+      const locked = await tx.$queryRaw<{ status: string }[]>`
+        SELECT status::text AS status FROM evaluation_runs
+        WHERE id = ${input.evaluationRunId} AND workspace_id = ${input.workspaceId}
+        FOR SHARE`;
+      if (locked.length === 0) throw new Error(`unknown evaluation run ${input.evaluationRunId}`);
+      const existing = await tx.evaluationCaseResult.findUnique({
+        where: { evaluationRunId_caseKey: { evaluationRunId: input.evaluationRunId, caseKey: input.caseKey } },
+        select: caseResultFields,
+      });
+      if (existing !== null) return toCaseResultRecord(existing);
+      if (locked[0]?.status !== "running") throw new EvaluationRunNotRunningError(input.evaluationRunId);
+      const row = await tx.evaluationCaseResult.create({
+        data: {
+          evaluationRunId: input.evaluationRunId,
+          caseKey: input.caseKey,
+          workspaceId: input.workspaceId,
+          position: input.position,
+          runId: input.runId,
+          outcome: input.outcome,
+          assertionsPassed: input.summary.passed,
+          assertionsFailed: input.summary.failed,
+          assertions: input.assertions as unknown as Prisma.InputJsonArray,
+          error: input.error === null ? Prisma.DbNull : (input.error as unknown as Prisma.InputJsonObject),
+        },
+        select: caseResultFields,
+      });
+      return toCaseResultRecord(row);
+    });
+  }
+
+  async completeEvaluationRun(workspaceId: string, evaluationRunId: string, at: Date): Promise<EvaluationRunRecord> {
+    return this.prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<{ status: string; cases_total: number }[]>`
+        SELECT status::text AS status, cases_total FROM evaluation_runs
+        WHERE id = ${evaluationRunId} AND workspace_id = ${workspaceId}
+        FOR UPDATE`;
+      const current = locked[0];
+      if (current === undefined) throw new Error(`unknown evaluation run ${evaluationRunId}`);
+      if (current.status === "running") {
+        const outcomes = await tx.evaluationCaseResult.findMany({
+          where: { evaluationRunId, workspaceId },
+          select: { outcome: true },
+        });
+        const counts = countCaseOutcomes(outcomes, current.cases_total);
+        await tx.evaluationRun.update({
+          where: { id: evaluationRunId },
+          data: {
+            status: "completed",
+            casesPassed: counts.passed,
+            casesFailed: counts.failed,
+            casesErrored: counts.errored,
+            finishedAt: at,
+          },
+        });
+      }
+      const row = await tx.evaluationRun.findUniqueOrThrow({
+        where: { id: evaluationRunId },
+        select: evaluationRunFields,
+      });
+      return toEvaluationRunRecord(row);
     });
   }
 }

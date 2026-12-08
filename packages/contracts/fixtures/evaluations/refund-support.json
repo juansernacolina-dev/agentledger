@@ -8,6 +8,7 @@
       "key": "damaged-order-full-refund",
       "title": "Damaged order under the auto-approve limit is refunded in full",
       "input": { "orderNumber": "A-2048", "channel": "email" },
+      "fixture": "refund-eight-steps",
       "assertions": [
         { "id": "run_succeeds", "type": "run_status", "expected": ["succeeded"] },
         {

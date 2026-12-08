@@ -122,6 +122,10 @@ characters of JSON), plus the case verdict and counts. The same trace always
 gives the same result. Values are compared after redaction, so an assertion
 can never read a removed secret.
 
+A case may name a trace `fixture` (from `fixtures/traces/`) that stands in
+for the agent in fixture evaluations: the API replays it as the case's run and
+judges that run.
+
 `fixtures/evaluations/refund-support.json` holds the first case: nine
 assertions that all pass against `refund-eight-steps` (including "the refund
 is only issued after the approval gate" and "the eligibility decision cites
