@@ -290,3 +290,54 @@ code {
     display: none;
   }
 }
+
+.verdict {
+  padding: 0.75rem 1rem;
+  border-radius: 6px;
+  font-weight: 600;
+}
+
+.verdict-regressed {
+  border: 1px solid #cf222e;
+  background: #ffebe9;
+}
+
+.verdict-no_regressions {
+  border: 1px solid #1a7f37;
+  background: #dafbe1;
+}
+
+.case {
+  border-top: 1px solid #d1d9e0;
+  padding-top: 0.5rem;
+  margin-bottom: 1.5rem;
+}
+
+.assertions th[scope="row"] {
+  width: 14rem;
+}
+
+.evidence {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.125rem 0.75rem;
+  margin: 0.5rem 0;
+  font-size: 0.875rem;
+}
+
+.evidence div {
+  display: contents;
+}
+
+.evidence dt {
+  color: #59636e;
+}
+
+.evidence dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.unchanged {
+  margin-top: 1rem;
+}

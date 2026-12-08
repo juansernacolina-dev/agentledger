@@ -34,7 +34,7 @@ export const TraceEventIdSchema = idPattern("evt");
 export const MAX_TRACE_PAYLOAD_BYTES = 16 * 1024;
 export const MAX_TRACE_PAYLOAD_DEPTH = 12;
 
-const JsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
+export const JsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
   z.union([
     z.string(),
     z.number().finite(),

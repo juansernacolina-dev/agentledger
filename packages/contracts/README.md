@@ -89,11 +89,71 @@ phone number, card numbers, a date of birth, a bearer token and an API key;
 `test/trace-fixture.test.ts` checks that none of them survives redaction and
 lists every redacted path.
 
+## Evaluation suites (v1)
+
+`EvaluationSuiteSchema` describes a suite: a `slug`, a name and 1–100 cases.
+Each case has a `key`, a title, the run `input` for the agent and 1–25
+assertions with ids unique within the case. `parseEvaluationSuite` returns
+`{ ok, suite }` or `{ ok: false, issues }`.
+
+Assertions are deterministic and read only the run's final status and its
+stored, redacted trace — no model, clock or network:
+
+| Type | Passes when |
+| --- | --- |
+| `run_status` | the run ended in one of `expected` |
+| `output_schema` | each `fields[].pointer` exists (unless `optional`) with the given JSON type (`integer` also counts as `number`) |
+| `output_equals` | the value at `pointer` equals `value` (object key order ignored) |
+| `output_contains` | the string at `pointer` contains `text` (case-insensitive unless `caseSensitive`) |
+| `citations` | the source ID(s) at `pointer` number at least `min` (default 1), were all returned by a successful retrieval step (any `id` field in its output) and include every `required` one |
+| `tool_called` | `tool` was called between `min` (default 1) and `max` times; every attempt counts as a call |
+| `tool_forbidden` | `tool` was never called |
+| `tool_requires_step` | every call of `tool` started after a step named `step` finished `ok` |
+
+Output assertions read the latest attempt of the step named `step` (the last
+step with that name), or of the run's last step when `step` is omitted; a step
+without an `ok` output fails them. Pointers are RFC 6901 (`""` is the whole
+output, `/articles/0/id` an array element).
+
+`evaluateCase(case, { status, events })` returns one result per assertion, in
+order, each with `passed`, a one-sentence `message` and `evidence` (step ID and
+name, event `sequence`, pointer, expected and actual values, clipped to 500
+characters of JSON), plus the case verdict and counts. The same trace always
+gives the same result. Values are compared after redaction, so an assertion
+can never read a removed secret.
+
+A case may name a trace `fixture` (from `fixtures/traces/`) that stands in
+for the agent in fixture evaluations: the API replays it as the case's run and
+judges that run.
+
+`fixtures/evaluations/refund-support.json` holds the first case: nine
+assertions that all pass against `refund-eight-steps` (including "the refund
+is only issued after the approval gate" and "the eligibility decision cites
+a policy article the search returned"). `test/evaluation.test.ts` also breaks
+the trace on purpose — gate removed, invented citation, wrong types, failed
+last step — and checks which assertions fail and why.
+
+`fixtures/evaluations/support-desk.json` is the regression suite: twenty
+cases over ten recorded traces (`refund-eight-steps` plus nine shorter ones:
+a refund above the auto-approve limit that pauses for a person, a return
+outside the policy window, an unknown order number, an order service outage
+that fails the run, a delivery question, a partial refund for a missing
+item, a double charge escalated to billing, a message with injected
+instructions, and an address change that needs identity verification first).
+Each trace has two cases that check different behaviour, and every case uses
+the input its trace was recorded with. `test/support-desk.test.ts` checks
+that every case passes on its own trace, that evaluating again from a fresh
+parse and in reverse order gives byte-identical results, that no case also
+passes on another scenario's trace (so each one pins down its own
+behaviour), and that the fictional personal data in the traces never shows
+up in results.
+
 ## Fixtures
 
 `fixtures/runs/valid-*.json` must parse; each `invalid-*.json` must fail with
 the issue listed in `test/run.test.ts`. `fixtures/traces/*.json` must load
-with `parseTraceFixture`.
+with `parseTraceFixture`, and `fixtures/evaluations/*.json` with
+`parseEvaluationSuite`.
 
 ```sh
 pnpm --filter @agentledger/contracts test

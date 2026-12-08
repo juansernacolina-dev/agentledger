@@ -4,3 +4,4 @@ export * from "./redaction.js";
 export * from "./trace.js";
 export * from "./trace-fixture.js";
 export * from "./waterfall.js";
+export * from "./evaluation.js";

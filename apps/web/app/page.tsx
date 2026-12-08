@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { WorkspaceView } from "../lib/api";
+import { evaluationsHref } from "../lib/evaluations";
 import { runListHref } from "../lib/runs";
 import { api } from "../lib/server";
 import { ApiProblem } from "./api-problem";
@@ -31,8 +32,9 @@ export default async function HomePage() {
             <li key={workspace.id}>
               <Link href={runListHref(workspace.id, {})}>{workspace.name}</Link>{" "}
               <span className="muted">
-                {workspace.slug} · {workspace.role}
+                {workspace.slug} · {workspace.role} ·{" "}
               </span>
+              <Link href={evaluationsHref(workspace.id)}>evaluations</Link>
             </li>
           ))}
         </ul>

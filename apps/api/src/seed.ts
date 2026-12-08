@@ -10,7 +10,8 @@ import { PrismaClient, type Prisma, type WorkspaceRole } from "@prisma/client";
 import { hashConfig } from "./agents/config-hash.js";
 import { generateToken, hashToken } from "./auth/tokens.js";
 import { newId } from "./ids.js";
-import { PrismaRunStore, PrismaTraceStore } from "./store/prisma.js";
+import { readEvaluationSuiteFixture } from "./evaluations/suite-fixture.js";
+import { PrismaEvaluationStore, PrismaRunStore, PrismaTraceStore } from "./store/prisma.js";
 import { loadTraceFixture, readTraceFixture } from "./traces/fixture.js";
 
 const workspaces = [
@@ -139,6 +140,21 @@ async function seedFixtureRun(prisma: PrismaClient) {
   );
 }
 
+/** The shipped evaluation suites, published once; reruns find the same definitions. */
+const seededSuites = ["refund-support", "support-desk"] as const;
+
+async function seedEvaluationSuite(prisma: PrismaClient, name: (typeof seededSuites)[number]) {
+  const definition = readEvaluationSuiteFixture(name);
+  return new PrismaEvaluationStore(prisma).publishSuite({
+    workspaceId: refundAgent.workspaceId,
+    suiteId: newId("evs"),
+    versionId: newId("esv"),
+    definition,
+    definitionHash: hashConfig(definition),
+    createdById: refundAgent.createdById,
+  });
+}
+
 async function main() {
   const prisma = new PrismaClient();
   try {
@@ -169,12 +185,20 @@ async function main() {
 
     await seedAgents(prisma);
     const loaded = await seedFixtureRun(prisma);
+    const suites = [];
+    for (const name of seededSuites) suites.push(await seedEvaluationSuite(prisma, name));
 
     console.log("Seeded workspaces acme-support, globex-ops and agent refund-assistant (v1, v2).");
     console.log(
       `Fixture run ${loaded.run.id} (${fixtureRun.fixture}): ${loaded.run.status}, ` +
         `${loaded.appended} trace events stored, ${loaded.replayed} already present.`,
     );
+    for (const suite of suites) {
+      console.log(
+        `Evaluation suite ${suite.suite.slug} (${suite.suite.id}) v${suite.version.version}: ` +
+          `${suite.created ? "published" : "unchanged"}.`,
+      );
+    }
     console.log("Local API tokens:");
     for (const { email, token } of issued) console.log(`  ${email.padEnd(28)} ${token}`);
   } finally {

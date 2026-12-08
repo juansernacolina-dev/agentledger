@@ -1,6 +1,8 @@
 import type {
   AgentVersionConfig,
+  AssertionResult,
   ContractIssue,
+  EvaluationSuite,
   RunBudget,
   RunStatus,
   TimingSource,
@@ -288,4 +290,138 @@ export interface TraceStore {
    * ones exactly are skipped, so a worker can safely retry a batch.
    */
   appendTraceEvents(input: AppendTraceInput): Promise<AppendTraceResult>;
+}
+
+export interface EvaluationSuiteRecord {
+  id: string;
+  workspaceId: string;
+  slug: string;
+  name: string;
+  createdById: string;
+  createdAt: Date;
+  /** Highest published version number (a suite always has at least one). */
+  latestVersion: number;
+}
+
+export interface EvaluationSuiteVersionRecord {
+  id: string;
+  workspaceId: string;
+  suiteId: string;
+  version: number;
+  definition: EvaluationSuite;
+  definitionHash: string;
+  caseCount: number;
+  createdById: string;
+  createdAt: Date;
+}
+
+export interface PublishSuiteInput {
+  workspaceId: string;
+  /** Used only when the slug is new in the workspace. */
+  suiteId: string;
+  versionId: string;
+  definition: EvaluationSuite;
+  definitionHash: string;
+  createdById: string;
+}
+
+export interface PublishSuiteResult {
+  suite: EvaluationSuiteRecord;
+  version: EvaluationSuiteVersionRecord;
+  /** False when the definition matched the latest version, which is returned instead. */
+  created: boolean;
+}
+
+export type EvaluationRunStatus = "running" | "completed";
+export type EvaluationMode = "fixture";
+export type EvaluationCaseOutcome = "passed" | "failed" | "error";
+
+export interface EvaluationRunRecord {
+  id: string;
+  workspaceId: string;
+  suiteId: string;
+  suiteVersionId: string;
+  suiteVersion: number;
+  agentId: string;
+  agentVersionId: string;
+  agentVersion: number;
+  mode: EvaluationMode;
+  status: EvaluationRunStatus;
+  casesTotal: number;
+  /** Null while running. */
+  counts: { passed: number; failed: number; errored: number } | null;
+  createdById: string;
+  createdAt: Date;
+  finishedAt: Date | null;
+}
+
+export interface CreateEvaluationRunInput {
+  id: string;
+  suiteVersion: Pick<EvaluationSuiteVersionRecord, "id" | "workspaceId" | "suiteId" | "version" | "caseCount">;
+  agentVersion: Pick<AgentVersionRecord, "id" | "workspaceId" | "agentId" | "version">;
+  mode: EvaluationMode;
+  createdById: string;
+  createdAt: Date;
+}
+
+/** Why a case could not be judged (the run never produced a usable trace). */
+export interface CaseError {
+  code: string;
+  message: string;
+  issues?: ContractIssue[];
+}
+
+export interface EvaluationCaseResultRecord {
+  evaluationRunId: string;
+  caseKey: string;
+  /** The case's index in the suite version. */
+  position: number;
+  /** The agent run the case judged. */
+  runId: string;
+  outcome: EvaluationCaseOutcome;
+  assertions: AssertionResult[];
+  summary: { passed: number; failed: number };
+  error: CaseError | null;
+  createdAt: Date;
+}
+
+export type RecordCaseResultInput = Omit<EvaluationCaseResultRecord, "createdAt"> & { workspaceId: string };
+
+export class EvaluationRunNotRunningError extends Error {
+  constructor(readonly evaluationRunId: string) {
+    super(`Evaluation run ${evaluationRunId} is not running.`);
+    this.name = "EvaluationRunNotRunningError";
+  }
+}
+
+/**
+ * Persistence for evaluation suites, their immutable versions, evaluation
+ * runs and per-case results. Everything is scoped by workspace.
+ */
+export interface EvaluationStore {
+  listSuites(workspaceId: string): Promise<EvaluationSuiteRecord[]>;
+  findSuite(workspaceId: string, suiteId: string): Promise<EvaluationSuiteRecord | null>;
+  /**
+   * Creates the suite on its first publish and stores the definition as the
+   * next version, unless it is identical to the latest one. Publishes of one
+   * suite are serialised, so version numbers have no gaps.
+   */
+  publishSuite(input: PublishSuiteInput): Promise<PublishSuiteResult>;
+  /** Newest first. */
+  listSuiteVersions(workspaceId: string, suiteId: string): Promise<EvaluationSuiteVersionRecord[]>;
+  findSuiteVersion(workspaceId: string, suiteId: string, version: number): Promise<EvaluationSuiteVersionRecord | null>;
+
+  createEvaluationRun(input: CreateEvaluationRunInput): Promise<EvaluationRunRecord>;
+  findEvaluationRun(workspaceId: string, evaluationRunId: string): Promise<EvaluationRunRecord | null>;
+  /** Newest first, at most `limit`. */
+  listEvaluationRuns(workspaceId: string, limit: number): Promise<EvaluationRunRecord[]>;
+  /** By position. */
+  listCaseResults(workspaceId: string, evaluationRunId: string): Promise<EvaluationCaseResultRecord[]>;
+  /**
+   * Stores one case result while the evaluation is running. A result for the
+   * same case that is already stored is returned unchanged (a resumed runner).
+   */
+  recordCaseResult(input: RecordCaseResultInput): Promise<EvaluationCaseResultRecord>;
+  /** Counts the stored results and completes the evaluation; a no-op once completed. */
+  completeEvaluationRun(workspaceId: string, evaluationRunId: string, at: Date): Promise<EvaluationRunRecord>;
 }

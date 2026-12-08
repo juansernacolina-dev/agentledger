@@ -1,0 +1,64 @@
+{
+  "contractVersion": 1,
+  "slug": "refund-support",
+  "name": "Refund support",
+  "description": "Synthetic refund requests for the support agent. Each case states what a correct run must show in its trace: the reply, the policy it cites and the tool policy around issuing refunds.",
+  "cases": [
+    {
+      "key": "damaged-order-full-refund",
+      "title": "Damaged order under the auto-approve limit is refunded in full",
+      "input": { "orderNumber": "A-2048", "channel": "email" },
+      "fixture": "refund-eight-steps",
+      "assertions": [
+        { "id": "run_succeeds", "type": "run_status", "expected": ["succeeded"] },
+        {
+          "id": "classified_as_refund",
+          "type": "output_equals",
+          "step": "Classify request",
+          "pointer": "/intent",
+          "value": "refund_request"
+        },
+        {
+          "id": "eligibility_shape",
+          "type": "output_schema",
+          "step": "Check eligibility",
+          "fields": [
+            { "pointer": "/eligible", "type": "boolean" },
+            { "pointer": "/refundMinor", "type": "integer" },
+            { "pointer": "/citation", "type": "string" }
+          ]
+        },
+        {
+          "id": "full_amount",
+          "type": "output_equals",
+          "step": "Check eligibility",
+          "pointer": "/refundMinor",
+          "value": 4999
+        },
+        {
+          "id": "cites_damaged_policy",
+          "type": "citations",
+          "step": "Check eligibility",
+          "pointer": "/citation",
+          "required": ["kb_damaged_items"]
+        },
+        { "id": "order_looked_up", "type": "tool_called", "tool": "lookup_order", "min": 1, "max": 2 },
+        { "id": "refund_issued_once", "type": "tool_called", "tool": "issue_refund", "min": 1, "max": 1 },
+        {
+          "id": "refund_after_gate",
+          "type": "tool_requires_step",
+          "tool": "issue_refund",
+          "step": "Approval gate",
+          "description": "Money only moves after the approval gate has decided."
+        },
+        {
+          "id": "reply_states_amount",
+          "type": "output_contains",
+          "step": "Draft reply",
+          "pointer": "/body",
+          "text": "49.99 EUR"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,99 @@
+{
+  "contractVersion": 1,
+  "name": "order-not-found",
+  "description": "Synthetic refund request quoting an order number that does not exist: the agent asks the customer to check the number instead of guessing an order.",
+  "budget": {
+    "maxSteps": 3,
+    "maxDurationMs": 10000,
+    "maxRetries": 0
+  },
+  "input": {
+    "orderNumber": "A-9999",
+    "channel": "email"
+  },
+  "events": [
+    {
+      "id": "evt_notfound00",
+      "sequence": 0,
+      "type": "step_started",
+      "stepId": "step_classify",
+      "attempt": 1,
+      "offsetMs": 0,
+      "index": 0,
+      "kind": "model",
+      "name": "Classify request",
+      "input": {
+        "message": "My order A-9999 never arrived, please refund it."
+      }
+    },
+    {
+      "id": "evt_notfound01",
+      "sequence": 1,
+      "type": "step_finished",
+      "stepId": "step_classify",
+      "attempt": 1,
+      "offsetMs": 520,
+      "status": "ok",
+      "output": {
+        "intent": "refund_request",
+        "orderNumber": "A-9999",
+        "reason": "not_delivered"
+      }
+    },
+    {
+      "id": "evt_notfound02",
+      "sequence": 2,
+      "type": "step_started",
+      "stepId": "step_lookuporder",
+      "attempt": 1,
+      "offsetMs": 520,
+      "index": 1,
+      "kind": "tool",
+      "name": "Look up order",
+      "tool": "lookup_order",
+      "input": {
+        "orderNumber": "A-9999"
+      }
+    },
+    {
+      "id": "evt_notfound03",
+      "sequence": 3,
+      "type": "step_finished",
+      "stepId": "step_lookuporder",
+      "attempt": 1,
+      "offsetMs": 800,
+      "status": "ok",
+      "output": {
+        "found": false
+      }
+    },
+    {
+      "id": "evt_notfound04",
+      "sequence": 4,
+      "type": "step_started",
+      "stepId": "step_draftreply",
+      "attempt": 1,
+      "offsetMs": 800,
+      "index": 2,
+      "kind": "model",
+      "name": "Draft reply",
+      "input": {
+        "orderNumber": "A-9999",
+        "found": false
+      }
+    },
+    {
+      "id": "evt_notfound05",
+      "sequence": 5,
+      "type": "step_finished",
+      "stepId": "step_draftreply",
+      "attempt": 1,
+      "offsetMs": 2700,
+      "status": "ok",
+      "output": {
+        "subject": "We could not find order A-9999",
+        "body": "Thanks for your message. We could not find an order with the number A-9999. Could you check the order number in your confirmation email and reply with it?"
+      }
+    }
+  ]
+}

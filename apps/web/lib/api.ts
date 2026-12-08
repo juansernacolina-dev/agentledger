@@ -1,4 +1,11 @@
-import type { AgentRun, RunStatus, TimingSource, TraceWaterfall } from "@agentledger/contracts";
+import type {
+  AgentRun,
+  AssertionEvidence,
+  AssertionType,
+  RunStatus,
+  TimingSource,
+  TraceWaterfall,
+} from "@agentledger/contracts";
 
 /**
  * Server-side client for the AgentLedger API. The token never reaches the
@@ -59,6 +66,83 @@ export interface RunListQuery {
   status?: RunStatus;
   cursor?: string;
   limit?: number;
+}
+
+export interface EvaluationSuiteView {
+  id: string;
+  slug: string;
+  name: string;
+  latestVersion: number;
+  createdAt: string;
+}
+
+export type EvaluationCaseOutcome = "passed" | "failed" | "error";
+
+export interface EvaluationRunView {
+  id: string;
+  mode: "fixture";
+  status: "running" | "completed";
+  suite: { id: string; versionId: string; version: number };
+  agent: { id: string; versionId: string; version: number };
+  casesTotal: number;
+  /** Null while the evaluation is running. */
+  counts: { passed: number; failed: number; errored: number } | null;
+  passed: boolean | null;
+  createdAt: string;
+  finishedAt: string | null;
+}
+
+export type CaseChange = "regressed" | "fixed" | "still_failing" | "still_passing";
+export type AssertionChange = "regressed" | "fixed" | "still_failing";
+
+export interface CaseErrorView {
+  code: string;
+  message: string;
+}
+
+export interface AssertionSideView {
+  passed: boolean;
+  message: string;
+  evidence: AssertionEvidence;
+}
+
+export interface CaseSideView {
+  outcome: EvaluationCaseOutcome;
+  runId: string;
+  summary: { passed: number; failed: number };
+  error: CaseErrorView | null;
+}
+
+export interface CaseComparisonView {
+  caseKey: string;
+  position: number;
+  change: CaseChange;
+  baseline: CaseSideView;
+  candidate: CaseSideView;
+  assertions: {
+    assertionId: string;
+    type: AssertionType;
+    change: AssertionChange;
+    baseline: AssertionSideView;
+    candidate: AssertionSideView;
+  }[];
+}
+
+/** `GET …/evaluation-comparisons`: how the candidate differs from the baseline. */
+export interface EvaluationComparisonView {
+  baseline: EvaluationRunView;
+  candidate: EvaluationRunView;
+  verdict: "regressed" | "no_regressions";
+  summary: {
+    cases: number;
+    regressed: number;
+    fixed: number;
+    stillFailing: number;
+    stillPassing: number;
+    regressedAssertions: number;
+    fixedAssertions: number;
+  };
+  cases: CaseComparisonView[];
 }
 
 /** A non-2xx answer from the API, with the code from its error envelope. */
@@ -132,6 +216,22 @@ export function createApiClient(config: ApiConfig, fetchImpl: Fetch = fetch) {
     },
     async getRunTrace(workspaceId: string, runId: string): Promise<RunTraceView> {
       return get<RunTraceView>(`${ws(workspaceId)}/runs/${encodeURIComponent(runId)}/trace`);
+    },
+    async listEvaluationSuites(workspaceId: string): Promise<EvaluationSuiteView[]> {
+      return (await get<{ suites: EvaluationSuiteView[] }>(`${ws(workspaceId)}/evaluation-suites`)).suites;
+    },
+    /** Newest first; the API keeps the list short (at most 50). */
+    async listEvaluationRuns(workspaceId: string, limit = 50): Promise<EvaluationRunView[]> {
+      const path = `${ws(workspaceId)}/evaluation-runs?limit=${limit}`;
+      return (await get<{ evaluationRuns: EvaluationRunView[] }>(path)).evaluationRuns;
+    },
+    async compareEvaluations(
+      workspaceId: string,
+      baseline: string,
+      candidate: string,
+    ): Promise<EvaluationComparisonView> {
+      const params = new URLSearchParams({ baseline, candidate });
+      return get<EvaluationComparisonView>(`${ws(workspaceId)}/evaluation-comparisons?${params.toString()}`);
     },
   };
 }
