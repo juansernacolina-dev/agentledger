@@ -324,6 +324,13 @@ export class InMemoryRunStore implements RunStore, ApprovalStore {
     return opened;
   }
 
+  /** Fails a running run that went past its budget. Called by the trace store in the same append. */
+  failOverBudget(run: RunRecord, reason: string, at: Date): void {
+    const live = this.runs.get(run.id);
+    if (live === undefined) throw new RunNotFoundError(run.id);
+    this.applyRunTransition(live, { workspaceId: live.workspaceId, runId: live.id, to: "failed", at, failureReason: reason });
+  }
+
   async listApprovals(workspaceId: string, query: ListApprovalsQuery): Promise<ApprovalRecord[]> {
     return [...this.approvals.values()]
       .filter((approval) => approval.workspaceId === workspaceId)
@@ -390,13 +397,16 @@ export class InMemoryTraceStore implements TraceStore {
     const existing = this.events.get(run.id) ?? [];
     const plan = planTraceAppend(run, existing, input.events);
     const appended = structuredClone(plan.insert);
+    const at = input.at ?? new Date();
     this.events.set(run.id, [...existing, ...appended]);
-    const approvals = this.runs.openApprovals(run, plan.approvals, input.at ?? new Date());
+    const approvals = this.runs.openApprovals(run, plan.approvals, at);
+    if (plan.budgetBreach !== null) this.runs.failOverBudget(run, plan.budgetBreach.message, at);
     return {
       appended: structuredClone(appended),
       replayed: plan.replayed,
       nextSequence: existing.length + appended.length,
       approvals,
+      budgetBreach: plan.budgetBreach,
     };
   }
 }

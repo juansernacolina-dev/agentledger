@@ -531,11 +531,22 @@ export class PrismaTraceStore implements TraceStore {
       if (approvals.length > 0) {
         await moveRun(tx, { workspaceId: input.workspaceId, runId: input.runId, to: "paused", at });
       }
+      if (plan.budgetBreach !== null) {
+        // The events that fit stay; the run stops with the reason in the same transaction.
+        await moveRun(tx, {
+          workspaceId: input.workspaceId,
+          runId: input.runId,
+          to: "failed",
+          at,
+          failureReason: plan.budgetBreach.message,
+        });
+      }
       return {
         appended: plan.insert,
         replayed: plan.replayed,
         nextSequence: existing.length + plan.insert.length,
         approvals,
+        budgetBreach: plan.budgetBreach,
       };
     });
   }

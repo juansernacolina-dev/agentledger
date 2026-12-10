@@ -184,9 +184,11 @@ export function redactTraceEvent(event: TraceEventInput): TraceEvent {
  * - a step attempt starts once, finishes once, and finishes after it started
  * - a step is only retried after its previous attempt failed, as the next
  *   attempt, under the same index, kind, name and tool
- * - steps and attempts stay within the run budget
+ * - steps and attempts stay within the run budget (skipped when `budget` is
+ *   null: the API checks the budget separately with `findBudgetBreach`,
+ *   because running over it ends the run instead of refusing the batch)
  */
-export function checkTrace(events: readonly TraceEvent[], budget: RunBudget): ContractIssue[] {
+export function checkTrace(events: readonly TraceEvent[], budget: RunBudget | null): ContractIssue[] {
   const issues: ContractIssue[] = [];
   const issue = (position: number, field: string, message: string) =>
     issues.push({ path: `events.${position}${field === "" ? "" : `.${field}`}`, message });
@@ -211,10 +213,10 @@ export function checkTrace(events: readonly TraceEvent[], budget: RunBudget): Co
     ids.add(event.id);
     if (event.offsetMs < lastOffset) issue(position, "offsetMs", `offset ${event.offsetMs} is before the previous event (${lastOffset})`);
     lastOffset = Math.max(lastOffset, event.offsetMs);
-    if (event.offsetMs > budget.maxDurationMs) {
+    if (budget !== null && event.offsetMs > budget.maxDurationMs) {
       issue(position, "offsetMs", `offset ${event.offsetMs} is past the run's duration budget of ${budget.maxDurationMs}`);
     }
-    if (event.attempt > budget.maxRetries + 1) {
+    if (budget !== null && event.attempt > budget.maxRetries + 1) {
       issue(position, "attempt", `attempt ${event.attempt} exceeds the retry budget of ${budget.maxRetries}`);
     }
 
@@ -223,7 +225,7 @@ export function checkTrace(events: readonly TraceEvent[], budget: RunBudget): Co
       if (step === undefined) {
         if (event.index !== steps.size) issue(position, "index", `expected step index ${steps.size}, got ${event.index}`);
         if (event.attempt !== 1) issue(position, "attempt", "a new step starts at attempt 1");
-        if (steps.size >= budget.maxSteps) issue(position, "", `step ${event.stepId} exceeds the budget of ${budget.maxSteps} steps`);
+        if (budget !== null && steps.size >= budget.maxSteps) issue(position, "", `step ${event.stepId} exceeds the budget of ${budget.maxSteps} steps`);
         steps.set(event.stepId, {
           index: event.index,
           kind: event.kind,
@@ -260,4 +262,76 @@ export function checkTrace(events: readonly TraceEvent[], budget: RunBudget): Co
   });
 
   return issues;
+}
+
+/** Which part of the run budget an event went past. */
+export const BUDGET_LIMITS = ["max_steps", "max_duration_ms", "max_retries"] as const;
+export type BudgetLimit = (typeof BUDGET_LIMITS)[number];
+
+/** The first event that went past the run budget, and why. */
+export interface BudgetBreach {
+  limit: BudgetLimit;
+  /** Sequence of the event that went over; everything before it fits. */
+  sequence: number;
+  stepId: string;
+  /** The budget's value for `limit`. */
+  allowed: number;
+  /** The value the event reached: step count, offset in ms or retries used. */
+  actual: number;
+  /** One sentence for people, used as the run's failure reason. */
+  message: string;
+}
+
+/**
+ * Finds the first event, in sequence order, that goes past the run budget:
+ *
+ * - `max_duration_ms`: the event's offset is later than the duration budget
+ *   (a run's timeout, measured on its own timeline)
+ * - `max_steps`: the event starts one step more than the budget allows
+ * - `max_retries`: the event starts an attempt after the last allowed retry
+ *
+ * When one event breaks several limits the duration is reported first, then
+ * retries, then steps. Returns null when the whole trace fits. The trace is
+ * assumed to pass `checkTrace(events, null)`.
+ */
+export function findBudgetBreach(events: readonly TraceEvent[], budget: RunBudget): BudgetBreach | null {
+  const seen = new Set<string>();
+  for (const event of events) {
+    const breach = (limit: BudgetLimit, allowed: number, actual: number, message: string): BudgetBreach => ({
+      limit,
+      sequence: event.sequence,
+      stepId: event.stepId,
+      allowed,
+      actual,
+      message: `Budget exceeded: ${message}`,
+    });
+    if (event.offsetMs > budget.maxDurationMs) {
+      return breach(
+        "max_duration_ms",
+        budget.maxDurationMs,
+        event.offsetMs,
+        `event ${event.sequence} (step ${event.stepId}) came ${event.offsetMs} ms into the run, past the ${budget.maxDurationMs} ms limit.`,
+      );
+    }
+    if (event.attempt > budget.maxRetries + 1) {
+      return breach(
+        "max_retries",
+        budget.maxRetries,
+        event.attempt - 1,
+        `step ${event.stepId} started retry ${event.attempt - 1}, but the run allows ${budget.maxRetries} ${budget.maxRetries === 1 ? "retry" : "retries"} per step.`,
+      );
+    }
+    if (event.type === "step_started" && !seen.has(event.stepId)) {
+      seen.add(event.stepId);
+      if (seen.size > budget.maxSteps) {
+        return breach(
+          "max_steps",
+          budget.maxSteps,
+          seen.size,
+          `step ${event.stepId} would be step ${seen.size}, but the run allows ${budget.maxSteps} ${budget.maxSteps === 1 ? "step" : "steps"}.`,
+        );
+      }
+    }
+  }
+  return null;
 }

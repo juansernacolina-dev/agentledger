@@ -87,7 +87,10 @@ export function registerTraceRoutes(
    * worker can retry a batch; 201 means something new was stored. A step
    * that finishes with `pending_approval` opens an approval request and
    * pauses the run; it must be the batch's last new event, and the run takes
-   * no new events until a reviewer approves it.
+   * no new events until a reviewer approves it. An event past the run budget
+   * (steps, duration, retries) ends the run: the events before it are
+   * stored, the run fails with the reason, and the response is 409
+   * `budget_exceeded` with the breach and what was stored in `details`.
    */
   app.post("/v1/workspaces/:workspaceId/runs/:runId/trace-events", async (request, reply) => {
     const run = await loadRun(request, store, runs, "editor");
@@ -96,6 +99,16 @@ export function registerTraceRoutes(
 
     try {
       const result = await traces.appendTraceEvents({ workspaceId: run.workspaceId, runId: run.id, events });
+      if (result.budgetBreach !== null) {
+        throw new HttpError(409, "budget_exceeded", result.budgetBreach.message, {
+          budget: run.budget,
+          breach: result.budgetBreach,
+          appended: result.appended.length,
+          replayed: result.replayed,
+          nextSequence: result.nextSequence,
+          runStatus: "failed",
+        });
+      }
       reply.code(result.appended.length > 0 ? 201 : 200);
       return {
         appended: result.appended.length,

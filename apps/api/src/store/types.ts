@@ -3,6 +3,7 @@ import type {
   ApprovalDecision,
   ApprovalStatus,
   AssertionResult,
+  BudgetBreach,
   ContractIssue,
   EvaluationSuite,
   RunBudget,
@@ -336,6 +337,12 @@ export interface AppendTraceResult {
   nextSequence: number;
   /** Approval requests opened by this call; the run is now paused if any were. */
   approvals: ApprovalRecord[];
+  /**
+   * Set when the batch went past the run budget: only the events before the
+   * breaching one were stored and the run is now `failed` with the breach's
+   * message as its failure reason.
+   */
+  budgetBreach: BudgetBreach | null;
 }
 
 /** New trace events can only be added while the run is running. */
@@ -385,7 +392,8 @@ export interface TraceStore {
    * Stores the events after the ones already there. Events that repeat stored
    * ones exactly are skipped, so a worker can safely retry a batch. A new
    * `pending_approval` step opens an approval request and pauses the run in
-   * the same write.
+   * the same write; an event past the run budget fails the run in the same
+   * write instead (see `planTraceAppend`).
    */
   appendTraceEvents(input: AppendTraceInput): Promise<AppendTraceResult>;
 }

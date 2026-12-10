@@ -203,15 +203,98 @@ describe("trace routes", () => {
     expect(await traces.listTraceEvents(ACME, runId)).toEqual([]);
   });
 
-  it("enforces the run's step budget", async () => {
+  it("stores the events that fit and fails the run at the step that goes past the step budget", async () => {
     const runId = await startRun();
     const steps = [0, 1, 2, 3].flatMap((i) => [
       { ...trace[0], id: evt(i * 2), sequence: i * 2, stepId: `step_budget${i}`, index: i, offsetMs: i * 10 },
       { ...trace[1], id: evt(i * 2 + 1), sequence: i * 2 + 1, stepId: `step_budget${i}`, offsetMs: i * 10 + 5 },
     ]);
     const res = await append(runId, steps);
+    expect(res.statusCode).toBe(409);
+    const message = "Budget exceeded: step step_budget3 would be step 4, but the run allows 3 steps.";
+    expect(res.json().error).toEqual({
+      code: "budget_exceeded",
+      message,
+      details: {
+        budget: config.budget,
+        breach: { limit: "max_steps", sequence: 6, stepId: "step_budget3", allowed: 3, actual: 4, message },
+        appended: 6,
+        replayed: 0,
+        nextSequence: 6,
+        runStatus: "failed",
+      },
+    });
+    expect((await traces.listTraceEvents(ACME, runId)).map((e) => e.sequence)).toEqual([0, 1, 2, 3, 4, 5]);
+    const run = await runs.findRun(ACME, runId);
+    expect(run).toMatchObject({ status: "failed", failureReason: message });
+    expect(run?.finishedAt).toBeInstanceOf(Date);
+
+    // The run reports why it stopped, and takes nothing more.
+    const detail = await app.inject({ method: "GET", url: `/v1/workspaces/${ACME}/runs/${runId}`, headers: auth(tokens.viewer) });
+    expect(detail.json()).toMatchObject({ run: { status: "failed" }, lifecycle: { failureReason: message } });
+    const again = await append(runId, steps);
+    expect(again.statusCode).toBe(409);
+    expect(again.json().error.code).toBe("run_not_accepting_trace");
+    expect(await traces.listTraceEvents(ACME, runId)).toHaveLength(6);
+  });
+
+  it("fails the run when an event comes after the duration budget", async () => {
+    const runId = await startRun();
+    expect((await append(runId, trace.slice(0, 2))).statusCode).toBe(201);
+    const res = await append(runId, [trace[2], { ...trace[3], offsetMs: 60_001 }]);
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.details).toMatchObject({
+      breach: { limit: "max_duration_ms", sequence: 3, allowed: 60_000, actual: 60_001 },
+      appended: 1,
+      nextSequence: 3,
+    });
+    expect(await runs.findRun(ACME, runId)).toMatchObject({
+      status: "failed",
+      failureReason: "Budget exceeded: event 3 (step step_lookuporder) came 60001 ms into the run, past the 60000 ms limit.",
+    });
+    // The lookup stays open in the trace: it never finished inside the budget.
+    const view = await app.inject({ method: "GET", url: `/v1/workspaces/${ACME}/runs/${runId}/trace`, headers: auth(tokens.viewer) });
+    expect(view.json().waterfall.summary).toMatchObject({ steps: 2, runningSteps: 1, events: 3 });
+  });
+
+  it("allows the configured retries and fails the run on one more", async () => {
+    const runId = await startRun();
+    const attempt = (n: number, base: number) => [
+      { ...trace[2], id: evt(base), sequence: base, attempt: n, offsetMs: 200 + n * 100 },
+      {
+        id: evt(base + 1),
+        sequence: base + 1,
+        type: "step_finished",
+        stepId: "step_lookuporder",
+        attempt: n,
+        offsetMs: 250 + n * 100,
+        status: "error",
+        error: "upstream timeout",
+      },
+    ];
+    expect((await append(runId, [...trace.slice(0, 2), ...attempt(1, 2), ...attempt(2, 4)])).statusCode).toBe(201);
+    expect((await runs.findRun(ACME, runId))?.status).toBe("running");
+
+    const res = await append(runId, attempt(3, 6));
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.details).toMatchObject({
+      breach: { limit: "max_retries", sequence: 6, stepId: "step_lookuporder", allowed: 1, actual: 2 },
+      appended: 0,
+      nextSequence: 6,
+    });
+    expect(await runs.findRun(ACME, runId)).toMatchObject({
+      status: "failed",
+      failureReason: "Budget exceeded: step step_lookuporder started retry 2, but the run allows 1 retry per step.",
+    });
+  });
+
+  it("still refuses a structurally broken batch without touching the run", async () => {
+    const runId = await startRun();
+    const res = await append(runId, [trace[0], { ...trace[0], id: evt(1), sequence: 1, offsetMs: 70_000 }]);
     expect(res.statusCode).toBe(422);
-    expect(res.json().error.details).toEqual([{ path: "events.6", message: "step step_budget3 exceeds the budget of 3 steps" }]);
+    expect(res.json().error.code).toBe("invalid_trace");
+    expect((await runs.findRun(ACME, runId))?.status).toBe("running");
+    expect(await traces.listTraceEvents(ACME, runId)).toEqual([]);
   });
 
   it("only takes new events while the run is running or paused", async () => {
