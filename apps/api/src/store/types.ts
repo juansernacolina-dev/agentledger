@@ -1,11 +1,15 @@
 import type {
   AgentVersionConfig,
+  ApprovalDecision,
+  ApprovalStatus,
   AssertionResult,
   ContractIssue,
   EvaluationSuite,
   RunBudget,
   RunStatus,
   TimingSource,
+  JsonObject,
+  RunStep,
   TraceEvent,
 } from "@agentledger/contracts";
 import type { WorkspaceRole } from "../auth/roles.js";
@@ -228,10 +232,90 @@ export interface RunStore {
   listRuns(workspaceId: string, query: ListRunsQuery): Promise<RunRecord[]>;
   /**
    * Moves a run to a new status, stamping `startedAt` on its first start and
-   * `finishedAt` when it ends. Concurrent callers are serialised, so only
+   * `finishedAt` when it ends. Ending a run closes its open approval requests
+   * as `cancelled`. Concurrent callers are serialised, so only
    * transitions valid from the current status succeed.
    */
   transitionRun(input: TransitionRunInput): Promise<RunRecord>;
+}
+
+/** A request for a person to decide on a paused step; see the approval contract. */
+export interface ApprovalRecord {
+  id: string;
+  workspaceId: string;
+  runId: string;
+  stepId: string;
+  attempt: number;
+  /** The `step_finished` event that asked for approval. */
+  eventSequence: number;
+  stepName: string;
+  stepKind: RunStep["kind"];
+  /** The tool the step was about to call, for tool steps. */
+  tool: string | null;
+  /** The step's redacted output: what the agent wants to do. */
+  request: JsonObject;
+  status: ApprovalStatus;
+  /** The run's start plus the event's offset: the run's own timeline, so fixture replays stay stable. */
+  requestedAt: Date;
+  decidedById: string | null;
+  decidedAt: Date | null;
+  /** The reviewer's note, redacted like trace text. */
+  note: string | null;
+}
+
+export interface ListApprovalsQuery {
+  status?: ApprovalStatus;
+  runId?: string;
+  limit: number;
+}
+
+export interface DecideApprovalInput {
+  workspaceId: string;
+  approvalId: string;
+  decision: ApprovalDecision["decision"];
+  /** Already redacted. */
+  note: string | null;
+  deciderId: string;
+  at: Date;
+}
+
+export interface DecideApprovalResult {
+  approval: ApprovalRecord;
+  run: RunRecord;
+}
+
+export class ApprovalNotFoundError extends Error {
+  constructor(readonly approvalId: string) {
+    super(`Approval request ${approvalId} not found.`);
+    this.name = "ApprovalNotFoundError";
+  }
+}
+
+export class ApprovalNotPendingError extends Error {
+  constructor(readonly status: ApprovalStatus) {
+    super(`This request is already ${status}.`);
+    this.name = "ApprovalNotPendingError";
+  }
+}
+
+export class SelfApprovalError extends Error {
+  constructor() {
+    super("Someone other than the person who started the run must decide.");
+    this.name = "SelfApprovalError";
+  }
+}
+
+/**
+ * Persistence for approval requests. Requests are opened by trace appends
+ * (see `TraceStore.appendTraceEvents`), never directly; a decision and the
+ * run's status change are written together, and decisions on one run are
+ * serialised with its appends and transitions.
+ */
+export interface ApprovalStore {
+  /** Newest first: requestedAt descending, then id descending. */
+  listApprovals(workspaceId: string, query: ListApprovalsQuery): Promise<ApprovalRecord[]>;
+  findApproval(workspaceId: string, approvalId: string): Promise<ApprovalRecord | null>;
+  decideApproval(input: DecideApprovalInput): Promise<DecideApprovalResult>;
 }
 
 export interface AppendTraceInput {
@@ -239,6 +323,8 @@ export interface AppendTraceInput {
   runId: string;
   /** Already redacted, ordered by sequence. */
   events: TraceEvent[];
+  /** When the append happens; defaults to now. */
+  at?: Date;
 }
 
 export interface AppendTraceResult {
@@ -248,13 +334,23 @@ export interface AppendTraceResult {
   replayed: number;
   /** The sequence the next new event must use. */
   nextSequence: number;
+  /** Approval requests opened by this call; the run is now paused if any were. */
+  approvals: ApprovalRecord[];
 }
 
-/** New trace events can only be added while the run is running or paused. */
+/** New trace events can only be added while the run is running. */
 export class RunNotAcceptingTraceError extends Error {
   constructor(readonly status: RunStatus) {
     super(`A ${status} run does not take new trace events.`);
     this.name = "RunNotAcceptingTraceError";
+  }
+}
+
+/** The run is paused until a reviewer decides on its open approval request. */
+export class RunAwaitingApprovalError extends Error {
+  constructor(message = "The run is paused until a reviewer decides on its approval request.") {
+    super(message);
+    this.name = "RunAwaitingApprovalError";
   }
 }
 
@@ -287,7 +383,9 @@ export interface TraceStore {
   listTraceEvents(workspaceId: string, runId: string): Promise<TraceEvent[]>;
   /**
    * Stores the events after the ones already there. Events that repeat stored
-   * ones exactly are skipped, so a worker can safely retry a batch.
+   * ones exactly are skipped, so a worker can safely retry a batch. A new
+   * `pending_approval` step opens an approval request and pauses the run in
+   * the same write.
    */
   appendTraceEvents(input: AppendTraceInput): Promise<AppendTraceResult>;
 }

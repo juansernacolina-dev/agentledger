@@ -2,6 +2,8 @@ import { nextVersionNumber } from "../agents/publish.js";
 import type { TraceEvent } from "@agentledger/contracts";
 import { applyTransition } from "../runs/lifecycle.js";
 import { planTraceAppend } from "../traces/append.js";
+import { cancelledApproval, planDecision, requestedAt, type ApprovalDraft } from "../approvals/rules.js";
+import { newId } from "../ids.js";
 import type { WorkspaceRole } from "../auth/roles.js";
 import {
   AgentSlugTakenError,
@@ -19,6 +21,12 @@ import {
   type AppendTraceResult,
   type TraceStore,
   RunNotFoundError,
+  ApprovalNotFoundError,
+  type ApprovalRecord,
+  type ApprovalStore,
+  type DecideApprovalInput,
+  type DecideApprovalResult,
+  type ListApprovalsQuery,
   type PublishVersionInput,
   type CreateWorkspaceInput,
   type MemberRecord,
@@ -221,9 +229,20 @@ function isBefore(run: RunRecord, cursor: { createdAt: Date; id: string }): bool
   return time < at || (time === at && run.id < cursor.id);
 }
 
-/** In-memory run store with the same rules as the Prisma store. */
-export class InMemoryRunStore implements RunStore {
+function approvalsNewestFirst(a: ApprovalRecord, b: ApprovalRecord): number {
+  const byTime = b.requestedAt.getTime() - a.requestedAt.getTime();
+  if (byTime !== 0) return byTime;
+  return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+}
+
+/**
+ * In-memory run store with the same rules as the Prisma store. It also keeps
+ * the runs' approval requests, so a decision and the run's status change
+ * happen together, as in one database transaction.
+ */
+export class InMemoryRunStore implements RunStore, ApprovalStore {
   private readonly runs = new Map<string, RunRecord>();
+  private readonly approvals = new Map<string, ApprovalRecord>();
 
   async createRun(input: CreateRunInput): Promise<RunRecord> {
     if (this.runs.has(input.id)) throw new Error(`duplicate run id ${input.id}`);
@@ -273,8 +292,81 @@ export class InMemoryRunStore implements RunStore {
   async transitionRun(input: TransitionRunInput): Promise<RunRecord> {
     const run = this.runs.get(input.runId);
     if (run === undefined || run.workspaceId !== input.workspaceId) throw new RunNotFoundError(input.runId);
-    Object.assign(run, applyTransition(run, input));
+    this.applyRunTransition(run, input);
     return structuredClone(run);
+  }
+
+  /**
+   * Opens approval requests for a paused step and pauses the run. Called by
+   * the trace store in the same synchronous append.
+   */
+  openApprovals(run: RunRecord, drafts: readonly ApprovalDraft[], at: Date): ApprovalRecord[] {
+    if (drafts.length === 0) return [];
+    const live = this.runs.get(run.id);
+    if (live === undefined) throw new RunNotFoundError(run.id);
+    const opened = drafts.map((draft): ApprovalRecord => {
+      const { offsetMs, ...fields } = structuredClone(draft);
+      const approval: ApprovalRecord = {
+        ...fields,
+        id: newId("apr"),
+        workspaceId: live.workspaceId,
+        runId: live.id,
+        status: "pending",
+        requestedAt: requestedAt(live, offsetMs, at),
+        decidedById: null,
+        decidedAt: null,
+        note: null,
+      };
+      this.approvals.set(approval.id, approval);
+      return structuredClone(approval);
+    });
+    this.applyRunTransition(live, { workspaceId: live.workspaceId, runId: live.id, to: "paused", at });
+    return opened;
+  }
+
+  async listApprovals(workspaceId: string, query: ListApprovalsQuery): Promise<ApprovalRecord[]> {
+    return [...this.approvals.values()]
+      .filter((approval) => approval.workspaceId === workspaceId)
+      .filter((approval) => query.status === undefined || approval.status === query.status)
+      .filter((approval) => query.runId === undefined || approval.runId === query.runId)
+      .sort(approvalsNewestFirst)
+      .slice(0, query.limit)
+      .map((approval) => structuredClone(approval));
+  }
+
+  async findApproval(workspaceId: string, approvalId: string): Promise<ApprovalRecord | null> {
+    const approval = this.approvals.get(approvalId);
+    return approval === undefined || approval.workspaceId !== workspaceId ? null : structuredClone(approval);
+  }
+
+  async decideApproval(input: DecideApprovalInput): Promise<DecideApprovalResult> {
+    const approval = this.approvals.get(input.approvalId);
+    if (approval === undefined || approval.workspaceId !== input.workspaceId) {
+      throw new ApprovalNotFoundError(input.approvalId);
+    }
+    const run = this.runs.get(approval.runId);
+    if (run === undefined) throw new RunNotFoundError(approval.runId);
+    const otherPending = [...this.approvals.values()].filter(
+      (other) => other.runId === run.id && other.id !== approval.id && other.status === "pending",
+    ).length;
+    const plan = planDecision(approval, run, input, otherPending);
+    // Check the run's move before changing anything.
+    if (plan.transition !== null) applyTransition(run, plan.transition);
+    Object.assign(approval, plan.approval);
+    if (plan.transition !== null) {
+      this.applyRunTransition(run, { ...plan.transition, workspaceId: run.workspaceId, runId: run.id });
+    }
+    return { approval: structuredClone(approval), run: structuredClone(run) };
+  }
+
+  private applyRunTransition(run: RunRecord, input: TransitionRunInput): void {
+    Object.assign(run, applyTransition(run, input));
+    if (run.finishedAt === null) return;
+    for (const approval of this.approvals.values()) {
+      if (approval.runId === run.id && approval.status === "pending") {
+        Object.assign(approval, cancelledApproval(input.at));
+      }
+    }
   }
 }
 
@@ -299,7 +391,13 @@ export class InMemoryTraceStore implements TraceStore {
     const plan = planTraceAppend(run, existing, input.events);
     const appended = structuredClone(plan.insert);
     this.events.set(run.id, [...existing, ...appended]);
-    return { appended: structuredClone(appended), replayed: plan.replayed, nextSequence: existing.length + appended.length };
+    const approvals = this.runs.openApprovals(run, plan.approvals, input.at ?? new Date());
+    return {
+      appended: structuredClone(appended),
+      replayed: plan.replayed,
+      nextSequence: existing.length + appended.length,
+      approvals,
+    };
   }
 }
 

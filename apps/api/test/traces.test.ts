@@ -168,7 +168,7 @@ describe("trace routes", () => {
 
     const replay = await append(runId, trace);
     expect(replay.statusCode).toBe(200);
-    expect(replay.json()).toEqual({ appended: 0, replayed: 4, nextSequence: 4, events: [] });
+    expect(replay.json()).toEqual({ appended: 0, replayed: 4, nextSequence: 4, events: [], approvals: [] });
     expect(await traces.listTraceEvents(ACME, runId)).toHaveLength(4);
   });
 

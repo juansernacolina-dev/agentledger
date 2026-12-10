@@ -47,6 +47,7 @@ model User {
   evaluationSuites        EvaluationSuite[]
   evaluationSuiteVersions EvaluationSuiteVersion[]
   evaluationRuns          EvaluationRun[]
+  approvalDecisions       ApprovalRequest[]
 
   @@map("users")
 }
@@ -165,6 +166,7 @@ model AgentRun {
   createdBy      User                   @relation(fields: [createdById], references: [id], onDelete: Restrict)
   traceEvents    TraceEvent[]
   caseResults    EvaluationCaseResult[]
+  approvals      ApprovalRequest[]
 
   @@unique([id, workspaceId])
   @@index([workspaceId, createdAt(sort: Desc), id(sort: Desc)])
@@ -188,24 +190,69 @@ enum TraceEventType {
 /// migration) rejects UPDATE and DELETE, and inserts unless the run is
 /// running or paused.
 model TraceEvent {
-  runId       String         @map("run_id")
+  runId       String            @map("run_id")
   sequence    Int
   id          String
-  workspaceId String         @map("workspace_id")
-  stepId      String         @map("step_id")
+  workspaceId String            @map("workspace_id")
+  stepId      String            @map("step_id")
   type        TraceEventType
   attempt     Int
-  offsetMs    Int            @map("offset_ms")
+  offsetMs    Int               @map("offset_ms")
   data        Json
   redactions  Json
-  createdAt   DateTime       @default(now()) @map("created_at")
-  run         AgentRun       @relation(fields: [runId, workspaceId], references: [id, workspaceId], onDelete: Restrict)
+  createdAt   DateTime          @default(now()) @map("created_at")
+  run         AgentRun          @relation(fields: [runId, workspaceId], references: [id, workspaceId], onDelete: Restrict)
+  approvals   ApprovalRequest[]
 
   @@id([runId, sequence])
   @@unique([runId, id])
   @@index([runId, stepId])
   @@index([workspaceId])
   @@map("trace_events")
+}
+
+/// Mirrors ApprovalStatusSchema in @agentledger/contracts.
+enum ApprovalStatus {
+  pending
+  approved
+  rejected
+  cancelled
+}
+
+/// A request for a person to decide on a step that finished with
+/// `pending_approval`. Opened in the same transaction that stores the event
+/// and pauses the run; decided in the same transaction that resumes or fails
+/// it. A trigger (see the migration) rejects DELETE and lets a request change
+/// only once, from pending to a decision, with nothing else edited.
+model ApprovalRequest {
+  id            String         @id
+  workspaceId   String         @map("workspace_id")
+  runId         String         @map("run_id")
+  stepId        String         @map("step_id")
+  attempt       Int
+  /// The trace event that asked for approval.
+  eventSequence Int            @map("event_sequence")
+  stepName      String         @map("step_name")
+  stepKind      String         @map("step_kind")
+  tool          String?
+  /// The step's redacted output: what the agent wants to do.
+  request       Json
+  status        ApprovalStatus @default(pending)
+  requestedAt   DateTime       @map("requested_at")
+  decidedById   String?        @map("decided_by_id")
+  decidedAt     DateTime?      @map("decided_at")
+  /// The reviewer's note, redacted before storage.
+  note          String?
+  run           AgentRun       @relation(fields: [runId, workspaceId], references: [id, workspaceId], onDelete: Restrict)
+  event         TraceEvent     @relation(fields: [runId, eventSequence], references: [runId, sequence], onDelete: Restrict)
+  decidedBy     User?          @relation(fields: [decidedById], references: [id], onDelete: Restrict)
+
+  @@unique([runId, stepId, attempt])
+  @@index([workspaceId, status, requestedAt(sort: Desc), id(sort: Desc)])
+  @@index([workspaceId, requestedAt(sort: Desc), id(sort: Desc)])
+  @@index([runId])
+  @@index([decidedById])
+  @@map("approval_requests")
 }
 
 /// A named evaluation suite in a workspace. Its cases live in versions.

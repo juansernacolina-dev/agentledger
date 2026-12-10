@@ -9,10 +9,12 @@ import {
 } from "./store/prisma.js";
 
 const prisma = new PrismaClient();
+const runs = new PrismaRunStore(prisma);
 const app = buildServer({
   store: new PrismaWorkspaceStore(prisma),
   agents: new PrismaAgentStore(prisma),
-  runs: new PrismaRunStore(prisma),
+  runs,
+  approvals: runs,
   traces: new PrismaTraceStore(prisma),
   evaluations: new PrismaEvaluationStore(prisma),
 });

@@ -2,14 +2,18 @@ import type {
   AgentVersionConfig,
   AssertionResult,
   EvaluationSuite,
+  JsonObject,
   Redaction,
   RunBudget,
+  RunStep,
   TraceEvent,
 } from "@agentledger/contracts";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { nextVersionNumber } from "../agents/publish.js";
 import { applyTransition } from "../runs/lifecycle.js";
 import { planTraceAppend } from "../traces/append.js";
+import { cancelledApproval, planDecision, requestedAt } from "../approvals/rules.js";
+import { newId } from "../ids.js";
 import {
   AgentSlugTakenError,
   SlugTakenError,
@@ -26,6 +30,12 @@ import {
   type AppendTraceResult,
   type TraceStore,
   RunNotFoundError,
+  ApprovalNotFoundError,
+  type ApprovalRecord,
+  type ApprovalStore,
+  type DecideApprovalInput,
+  type DecideApprovalResult,
+  type ListApprovalsQuery,
   type PublishVersionInput,
   type CreateWorkspaceInput,
   type MemberRecord,
@@ -251,7 +261,63 @@ function toRunRecord({ agentVersion, ...row }: RunRow): RunRecord {
   };
 }
 
-export class PrismaRunStore implements RunStore {
+const approvalFields = {
+  id: true,
+  workspaceId: true,
+  runId: true,
+  stepId: true,
+  attempt: true,
+  eventSequence: true,
+  stepName: true,
+  stepKind: true,
+  tool: true,
+  request: true,
+  status: true,
+  requestedAt: true,
+  decidedById: true,
+  decidedAt: true,
+  note: true,
+} as const satisfies Prisma.ApprovalRequestSelect;
+
+type ApprovalRow = Prisma.ApprovalRequestGetPayload<{ select: typeof approvalFields }>;
+
+/** Rows are written from validated trace events (see `approvalDrafts`). */
+function toApprovalRecord(row: ApprovalRow): ApprovalRecord {
+  return { ...row, stepKind: row.stepKind as RunStep["kind"], request: row.request as JsonObject };
+}
+
+type Tx = Prisma.TransactionClient;
+
+/** Locks the run row; appends, transitions and decisions on one run are serialised. */
+async function lockRun(tx: Tx, workspaceId: string, runId: string): Promise<void> {
+  const locked = await tx.$queryRaw<{ id: string }[]>`
+    SELECT id FROM agent_runs
+    WHERE id = ${runId} AND workspace_id = ${workspaceId}
+    FOR UPDATE`;
+  if (locked.length === 0) throw new RunNotFoundError(runId);
+}
+
+/** Moves a locked run and closes its open requests if it ended. */
+async function moveRun(tx: Tx, input: TransitionRunInput): Promise<RunRecord> {
+  const current = await tx.agentRun.findUniqueOrThrow({
+    where: { id: input.runId },
+    select: { status: true, startedAt: true, finishedAt: true, failureReason: true },
+  });
+  const row = await tx.agentRun.update({
+    where: { id: input.runId },
+    data: applyTransition(current, input),
+    select: runFields,
+  });
+  if (row.finishedAt !== null) {
+    await tx.approvalRequest.updateMany({
+      where: { runId: input.runId, status: "pending" },
+      data: cancelledApproval(input.at),
+    });
+  }
+  return toRunRecord(row);
+}
+
+export class PrismaRunStore implements RunStore, ApprovalStore {
   constructor(private readonly prisma: PrismaClient) {}
 
   async createRun(input: CreateRunInput): Promise<RunRecord> {
@@ -305,21 +371,61 @@ export class PrismaRunStore implements RunStore {
   async transitionRun(input: TransitionRunInput): Promise<RunRecord> {
     return this.prisma.$transaction(async (tx) => {
       // Lock the row so two workers cannot both move the same run.
-      const locked = await tx.$queryRaw<{ id: string }[]>`
-        SELECT id FROM agent_runs
-        WHERE id = ${input.runId} AND workspace_id = ${input.workspaceId}
-        FOR UPDATE`;
-      if (locked.length === 0) throw new RunNotFoundError(input.runId);
-      const current = await tx.agentRun.findUniqueOrThrow({
-        where: { id: input.runId },
-        select: { status: true, startedAt: true, finishedAt: true, failureReason: true },
+      await lockRun(tx, input.workspaceId, input.runId);
+      return moveRun(tx, input);
+    });
+  }
+
+  async listApprovals(workspaceId: string, query: ListApprovalsQuery): Promise<ApprovalRecord[]> {
+    const rows = await this.prisma.approvalRequest.findMany({
+      where: { workspaceId, status: query.status, runId: query.runId },
+      select: approvalFields,
+      orderBy: [{ requestedAt: "desc" }, { id: "desc" }],
+      take: query.limit,
+    });
+    return rows.map(toApprovalRecord);
+  }
+
+  async findApproval(workspaceId: string, approvalId: string): Promise<ApprovalRecord | null> {
+    const row = await this.prisma.approvalRequest.findFirst({
+      where: { id: approvalId, workspaceId },
+      select: approvalFields,
+    });
+    return row === null ? null : toApprovalRecord(row);
+  }
+
+  async decideApproval(input: DecideApprovalInput): Promise<DecideApprovalResult> {
+    return this.prisma.$transaction(async (tx) => {
+      const found = await tx.approvalRequest.findFirst({
+        where: { id: input.approvalId, workspaceId: input.workspaceId },
+        select: { runId: true },
       });
-      const row = await tx.agentRun.update({
-        where: { id: input.runId },
-        data: applyTransition(current, input),
-        select: runFields,
+      if (found === null) throw new ApprovalNotFoundError(input.approvalId);
+      // The run lock serialises decisions with appends and transitions, so
+      // the request and the run are read in their current state.
+      await lockRun(tx, input.workspaceId, found.runId);
+      const approval = await tx.approvalRequest.findUniqueOrThrow({
+        where: { id: input.approvalId },
+        select: approvalFields,
       });
-      return toRunRecord(row);
+      const run = await tx.agentRun.findUniqueOrThrow({
+        where: { id: found.runId },
+        select: { status: true, createdById: true },
+      });
+      const otherPending = await tx.approvalRequest.count({
+        where: { runId: found.runId, status: "pending", id: { not: approval.id } },
+      });
+      const plan = planDecision(approval, run, input, otherPending);
+      const decided = await tx.approvalRequest.update({
+        where: { id: approval.id },
+        data: plan.approval,
+        select: approvalFields,
+      });
+      const moved =
+        plan.transition === null
+          ? toRunRecord(await tx.agentRun.findUniqueOrThrow({ where: { id: found.runId }, select: runFields }))
+          : await moveRun(tx, { ...plan.transition, workspaceId: input.workspaceId, runId: found.runId });
+      return { approval: toApprovalRecord(decided), run: moved };
     });
   }
 }
@@ -383,14 +489,10 @@ export class PrismaTraceStore implements TraceStore {
     return this.prisma.$transaction(async (tx) => {
       // Lock the run: appends to one run are serialised, and its status
       // cannot change while the batch is checked.
-      const locked = await tx.$queryRaw<{ id: string }[]>`
-        SELECT id FROM agent_runs
-        WHERE id = ${input.runId} AND workspace_id = ${input.workspaceId}
-        FOR UPDATE`;
-      if (locked.length === 0) throw new RunNotFoundError(input.runId);
+      await lockRun(tx, input.workspaceId, input.runId);
       const run = await tx.agentRun.findUniqueOrThrow({
         where: { id: input.runId },
-        select: { status: true, budget: true },
+        select: { status: true, budget: true, startedAt: true },
       });
       const existing = (
         await tx.traceEvent.findMany({
@@ -410,7 +512,31 @@ export class PrismaTraceStore implements TraceStore {
           data: plan.insert.map((event) => toTraceEventRow(input.workspaceId, input.runId, event)),
         });
       }
-      return { appended: plan.insert, replayed: plan.replayed, nextSequence: existing.length + plan.insert.length };
+      const at = input.at ?? new Date();
+      const approvals: ApprovalRecord[] = [];
+      for (const { offsetMs, ...draft } of plan.approvals) {
+        const row = await tx.approvalRequest.create({
+          data: {
+            ...draft,
+            request: draft.request as Prisma.InputJsonObject,
+            id: newId("apr"),
+            workspaceId: input.workspaceId,
+            runId: input.runId,
+            requestedAt: requestedAt(run, offsetMs, at),
+          },
+          select: approvalFields,
+        });
+        approvals.push(toApprovalRecord(row));
+      }
+      if (approvals.length > 0) {
+        await moveRun(tx, { workspaceId: input.workspaceId, runId: input.runId, to: "paused", at });
+      }
+      return {
+        appended: plan.insert,
+        replayed: plan.replayed,
+        nextSequence: existing.length + plan.insert.length,
+        approvals,
+      };
     });
   }
 }
