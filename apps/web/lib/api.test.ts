@@ -84,4 +84,31 @@ describe("createApiClient", () => {
     );
     expect(unused).not.toHaveBeenCalled();
   });
+
+  it("lists approvals with filters and posts a decision as JSON", async () => {
+    const fetchImpl = vi.fn(async (_input: string, _init?: RequestInit) => json(200, { approvals: [] }));
+    const client = createApiClient(config, fetchImpl);
+    await client.listApprovals("ws_acme000001", { status: "pending", runId: "run_demo000001", limit: 50 });
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe(
+      "http://api.test/v1/workspaces/ws_acme000001/approvals?status=pending&runId=run_demo000001&limit=50",
+    );
+    expect(fetchImpl.mock.calls[0]?.[1]?.method).toBeUndefined();
+
+    fetchImpl.mockResolvedValueOnce(json(200, { approval: {}, run: {}, lifecycle: {} }));
+    await client.decideApproval("ws_acme000001", "apr_demo000001", { decision: "reject", note: "no" });
+    const [url, init] = fetchImpl.mock.calls[1] ?? [];
+    expect(url).toBe("http://api.test/v1/workspaces/ws_acme000001/approvals/apr_demo000001/decision");
+    expect(init).toMatchObject({
+      method: "POST",
+      body: JSON.stringify({ decision: "reject", note: "no" }),
+      headers: expect.objectContaining({ authorization: "Bearer alk_example", "content-type": "application/json" }),
+    });
+  });
+
+  it("surfaces a refused decision with the API's code", async () => {
+    const fetchImpl = vi.fn(async () => json(403, { error: { code: "self_approval", message: "no" } }));
+    await expect(
+      createApiClient(config, fetchImpl).decideApproval("ws_acme000001", "apr_demo000001", { decision: "approve" }),
+    ).rejects.toMatchObject({ status: 403, code: "self_approval" });
+  });
 });
