@@ -110,15 +110,34 @@ async function seedAgents(prisma: PrismaClient) {
   }
 }
 
-/** A finished v1 run replayed from the eight-step refund trace fixture. */
-const fixtureRun = {
-  id: "run_acmerefund8steps",
-  fixture: "refund-eight-steps",
-  createdAt: new Date("2026-01-15T09:00:00.000Z"),
-  startedAt: new Date("2026-01-15T09:00:00.250Z"),
-} as const;
+interface SeededFixtureRun {
+  id: string;
+  fixture: string;
+  createdAt: Date;
+  startedAt: Date;
+}
 
-async function seedFixtureRun(prisma: PrismaClient) {
+/**
+ * v1 runs replayed from trace fixtures: a finished eight-step refund, and an
+ * over-limit refund paused at its approval gate, waiting for a reviewer (the
+ * run was started by Elias, so Rina can decide on it).
+ */
+const fixtureRuns: readonly SeededFixtureRun[] = [
+  {
+    id: "run_acmerefund8steps",
+    fixture: "refund-eight-steps",
+    createdAt: new Date("2026-01-15T09:00:00.000Z"),
+    startedAt: new Date("2026-01-15T09:00:00.250Z"),
+  },
+  {
+    id: "run_acmerefundoverlimit",
+    fixture: "refund-over-limit",
+    createdAt: new Date("2026-01-16T14:30:00.000Z"),
+    startedAt: new Date("2026-01-16T14:30:00.200Z"),
+  },
+];
+
+async function seedFixtureRun(prisma: PrismaClient, fixtureRun: SeededFixtureRun) {
   const fixture = readTraceFixture(fixtureRun.fixture);
   const runs = new PrismaRunStore(prisma);
   const { workspaceId, id: agentId, createdById } = refundAgent;
@@ -184,15 +203,20 @@ async function main() {
     }
 
     await seedAgents(prisma);
-    const loaded = await seedFixtureRun(prisma);
+    const loadedRuns = [];
+    for (const fixtureRun of fixtureRuns) {
+      loadedRuns.push({ fixtureRun, loaded: await seedFixtureRun(prisma, fixtureRun) });
+    }
     const suites = [];
     for (const name of seededSuites) suites.push(await seedEvaluationSuite(prisma, name));
 
     console.log("Seeded workspaces acme-support, globex-ops and agent refund-assistant (v1, v2).");
-    console.log(
-      `Fixture run ${loaded.run.id} (${fixtureRun.fixture}): ${loaded.run.status}, ` +
-        `${loaded.appended} trace events stored, ${loaded.replayed} already present.`,
-    );
+    for (const { fixtureRun, loaded } of loadedRuns) {
+      console.log(
+        `Fixture run ${loaded.run.id} (${fixtureRun.fixture}): ${loaded.run.status}, ` +
+          `${loaded.appended} trace events stored, ${loaded.replayed} already present.`,
+      );
+    }
     for (const suite of suites) {
       console.log(
         `Evaluation suite ${suite.suite.slug} (${suite.suite.id}) v${suite.version.version}: ` +

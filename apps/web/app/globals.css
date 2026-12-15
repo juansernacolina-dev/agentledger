@@ -341,3 +341,22 @@ code {
 .unchanged {
   margin-top: 1rem;
 }
+
+.request {
+  overflow-x: auto;
+  padding: 0.75rem;
+  background: #f6f8fa;
+  border-radius: 6px;
+}
+
+.decision label {
+  display: block;
+}
+
+.decision textarea {
+  display: block;
+  width: 100%;
+  max-width: 40rem;
+  margin-top: 0.25rem;
+  font: inherit;
+}

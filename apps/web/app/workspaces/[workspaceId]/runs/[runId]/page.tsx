@@ -1,7 +1,8 @@
 import { RunIdSchema } from "@agentledger/contracts";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ApiError, type AgentView, type RunTraceView, type WorkspaceView } from "../../../../../lib/api";
+import { ApiError, type AgentView, type ApprovalView, type RunTraceView, type WorkspaceView } from "../../../../../lib/api";
+import { approvalsHref } from "../../../../../lib/approvals";
 import { agentLabel, formatDuration, formatTimestamp, runDuration, runListHref, STATUS_LABELS } from "../../../../../lib/runs";
 import { api } from "../../../../../lib/server";
 import {
@@ -16,6 +17,7 @@ import {
   traceSpanMs,
 } from "../../../../../lib/trace";
 import { ApiProblem } from "../../../../api-problem";
+import { AuditTrail } from "../../../../audit-trail";
 
 export const dynamic = "force-dynamic";
 
@@ -31,11 +33,13 @@ export default async function RunTracePage({ params }: PageProps) {
   let workspace: WorkspaceView;
   let agents: AgentView[];
   let view: RunTraceView;
+  let approvals: ApprovalView[];
   try {
-    [workspace, agents, view] = await Promise.all([
+    [workspace, agents, view, approvals] = await Promise.all([
       client.getWorkspace(workspaceId),
       client.listAgents(workspaceId),
       client.getRunTrace(workspaceId, runId),
+      client.listApprovals(workspaceId, { runId, limit: 100 }),
     ]);
   } catch (error) {
     if (error instanceof ApiError && error.status === 404) notFound();
@@ -226,8 +230,12 @@ export default async function RunTracePage({ params }: PageProps) {
         </>
       )}
 
+      <h2 id="approvals">Approvals</h2>
+      <AuditTrail workspaceId={workspace.id} approvals={approvals} />
+
       <p>
-        <Link href={runListHref(workspace.id, {})}>Back to runs</Link>
+        <Link href={runListHref(workspace.id, {})}>Back to runs</Link> ·{" "}
+        <Link href={approvalsHref(workspace.id)}>Review inbox</Link>
       </p>
     </main>
   );

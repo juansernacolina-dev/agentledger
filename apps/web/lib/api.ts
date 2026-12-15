@@ -1,7 +1,9 @@
 import type {
   AgentRun,
+  ApprovalStatus,
   AssertionEvidence,
   AssertionType,
+  JsonObject,
   RunStatus,
   TimingSource,
   TraceWaterfall,
@@ -9,7 +11,8 @@ import type {
 
 /**
  * Server-side client for the AgentLedger API. The token never reaches the
- * browser: pages are rendered on the server and only read data.
+ * browser: pages are rendered on the server. The one write is a reviewer's
+ * decision on an approval request, sent from a server action.
  */
 
 export interface ApiConfig {
@@ -145,6 +148,42 @@ export interface EvaluationComparisonView {
   cases: CaseComparisonView[];
 }
 
+export interface ApprovalView {
+  contractVersion: number;
+  id: string;
+  runId: string;
+  status: ApprovalStatus;
+  step: {
+    id: string;
+    attempt: number;
+    name: string;
+    kind: string;
+    tool: string | null;
+    eventSequence: number;
+  };
+  /** The step's redacted output: what the agent wants to do. */
+  request: JsonObject;
+  requestedAt: string;
+  /** Null while pending. A cancelled request has a time but no decider. */
+  decision: { decidedById: string | null; decidedAt: string; note: string | null } | null;
+}
+
+export interface ApprovalListQuery {
+  status?: ApprovalStatus;
+  runId?: string;
+  limit?: number;
+}
+
+export interface DecisionBody {
+  decision: "approve" | "reject";
+  note?: string;
+}
+
+/** `POST …/approvals/:id/decision`: the decided request and the run it moved. */
+export interface DecisionResultView extends RunView {
+  approval: ApprovalView;
+}
+
 /** A non-2xx answer from the API, with the code from its error envelope. */
 export class ApiError extends Error {
   constructor(
@@ -168,30 +207,35 @@ export class ApiUnavailableError extends Error {
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
 export function createApiClient(config: ApiConfig, fetchImpl: Fetch = fetch) {
-  async function get<T>(path: string): Promise<T> {
+  async function send<T>(path: string, body?: unknown): Promise<T> {
     if (config.token === null) {
       throw new ApiUnavailableError("AGENTLEDGER_API_TOKEN is not set.");
     }
+    const headers: Record<string, string> = { authorization: `Bearer ${config.token}`, accept: "application/json" };
+    const init: RequestInit = { headers, cache: "no-store" };
+    if (body !== undefined) {
+      init.method = "POST";
+      headers["content-type"] = "application/json";
+      init.body = JSON.stringify(body);
+    }
     let response: Response;
     try {
-      response = await fetchImpl(`${config.baseUrl}${path}`, {
-        headers: { authorization: `Bearer ${config.token}`, accept: "application/json" },
-        cache: "no-store",
-      });
+      response = await fetchImpl(`${config.baseUrl}${path}`, init);
     } catch {
       throw new ApiUnavailableError(`The API at ${config.baseUrl} did not answer.`);
     }
     if (!response.ok) {
-      const body = (await response.json().catch(() => null)) as {
+      const payload = (await response.json().catch(() => null)) as {
         error?: { code?: unknown; message?: unknown };
       } | null;
-      const code = typeof body?.error?.code === "string" ? body.error.code : "http_error";
+      const code = typeof payload?.error?.code === "string" ? payload.error.code : "http_error";
       const message =
-        typeof body?.error?.message === "string" ? body.error.message : `The API answered ${response.status}.`;
+        typeof payload?.error?.message === "string" ? payload.error.message : `The API answered ${response.status}.`;
       throw new ApiError(response.status, code, message);
     }
     return (await response.json()) as T;
   }
+  const get = <T>(path: string) => send<T>(path);
 
   const ws = (workspaceId: string) => `/v1/workspaces/${encodeURIComponent(workspaceId)}`;
 
@@ -232,6 +276,23 @@ export function createApiClient(config: ApiConfig, fetchImpl: Fetch = fetch) {
     ): Promise<EvaluationComparisonView> {
       const params = new URLSearchParams({ baseline, candidate });
       return get<EvaluationComparisonView>(`${ws(workspaceId)}/evaluation-comparisons?${params.toString()}`);
+    },
+    /** Newest first; `status: "pending"` is the review inbox. */
+    async listApprovals(workspaceId: string, query: ApprovalListQuery = {}): Promise<ApprovalView[]> {
+      const params = new URLSearchParams();
+      if (query.status !== undefined) params.set("status", query.status);
+      if (query.runId !== undefined) params.set("runId", query.runId);
+      if (query.limit !== undefined) params.set("limit", String(query.limit));
+      const search = params.size > 0 ? `?${params.toString()}` : "";
+      return (await get<{ approvals: ApprovalView[] }>(`${ws(workspaceId)}/approvals${search}`)).approvals;
+    },
+    async getApproval(workspaceId: string, approvalId: string): Promise<ApprovalView> {
+      const path = `${ws(workspaceId)}/approvals/${encodeURIComponent(approvalId)}`;
+      return (await get<{ approval: ApprovalView }>(path)).approval;
+    },
+    /** The only write the web app makes; the API checks the role and self-approval. */
+    async decideApproval(workspaceId: string, approvalId: string, body: DecisionBody): Promise<DecisionResultView> {
+      return send<DecisionResultView>(`${ws(workspaceId)}/approvals/${encodeURIComponent(approvalId)}/decision`, body);
     },
   };
 }

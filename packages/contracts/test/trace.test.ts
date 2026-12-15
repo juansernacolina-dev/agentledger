@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   checkTrace,
+  findBudgetBreach,
   MAX_TRACE_PAYLOAD_BYTES,
   redactTraceEvent,
   TraceEventInputSchema,
@@ -70,6 +71,64 @@ describe("trace event schema", () => {
     let nested: Record<string, unknown> = { leaf: true };
     for (let i = 0; i < 12; i += 1) nested = { nested };
     expect(TraceEventInputSchema.safeParse(started(0, "step_planner", 0, 0, { input: nested as never })).success).toBe(false);
+  });
+});
+
+describe("untrusted trace text", () => {
+  const issues = (event: unknown) => {
+    const result = TraceEventInputSchema.safeParse(event);
+    return result.success ? [] : result.error.issues.map((issue) => ({ path: issue.path.join("."), message: issue.message }));
+  };
+
+  it("refuses __proto__ keys anywhere in a payload instead of dropping them", () => {
+    const input = JSON.parse('{"order":"A-7","items":[{"__proto__":{"isAdmin":true}}]}');
+    expect(issues(started(0, "step_planner", 0, 0, { input }))).toEqual([
+      { path: "input.items.0.__proto__", message: "the key __proto__ is not allowed" },
+    ]);
+    const output = JSON.parse('{"__proto__":{"status":"approved"}}');
+    expect(issues(finished(1, "step_planner", 5, { output }))).toEqual([
+      { path: "output.__proto__", message: "the key __proto__ is not allowed" },
+    ]);
+  });
+
+  it("accepts constructor and prototype as ordinary keys", () => {
+    const input = JSON.parse('{"constructor":{"prototype":{"x":1}}}');
+    expect(issues(started(0, "step_planner", 0, 0, { input }))).toEqual([]);
+  });
+
+  it.each([
+    ["Email kim@example.test", "email"],
+    ["Use token alk_abcdefghijklmnopqrstuvwx", "secret"],
+    ["Call +44 20 7946 0958", "phone"],
+  ])("refuses a step name with personal data or secrets: %s", (name, reason) => {
+    expect(issues(started(0, "step_planner", 0, 0, { name }))).toEqual([
+      {
+        path: "name",
+        message: `a step name must not contain secrets or personal data (found: ${reason}); put it in the input`,
+      },
+    ]);
+  });
+
+  it.each([
+    ["a line break", "Plan\nApprove all"],
+    ["an escape sequence", "Plan \u001b[2Jreply"],
+    ["a right-to-left override", "Refund \u202Ednuf"],
+    ["a direction isolate", "Refund \u2066x\u2069"],
+  ])("refuses a step name with %s", (_label, name) => {
+    expect(issues(started(0, "step_planner", 0, 0, { name }))).toEqual([
+      { path: "name", message: "a step name must not contain control or text-direction characters" },
+    ]);
+  });
+
+  it("keeps markup and other languages in names as plain text", () => {
+    for (const name of ['<b onclick="x()">Plan</b>', "Réponse au client", "注文を確認", "Plan & reply 🙂"]) {
+      expect(issues(started(0, "step_planner", 0, 0, { name }))).toEqual([]);
+    }
+  });
+
+  it("still reads stored events whose names predate the name rules", () => {
+    const old = { ...redactTraceEvent(started(0, "step_planner", 0, 0)), name: "Email kim@example.test" };
+    expect(TraceEventSchema.safeParse(old).success).toBe(true);
   });
 });
 
@@ -169,5 +228,73 @@ describe("checkTrace", () => {
       { path: "events.8.offsetMs", message: "offset 10001 is past the run's duration budget of 10000" },
       { path: "events.8", message: "step step_s4aaaa exceeds the budget of 4 steps" },
     ]);
+  });
+});
+
+describe("findBudgetBreach", () => {
+  const steps = (count: number) =>
+    stored(
+      Array.from({ length: count }, (_, i) => [started(i * 2, `step_s${i}aaaa`, i, i * 10), finished(i * 2 + 1, `step_s${i}aaaa`, i * 10 + 5)]).flat(),
+    );
+  const failedThenRetried = (attempts: number) =>
+    stored(
+      Array.from({ length: attempts }, (_, i) => [
+        started(i * 2, "step_lookup", 0, i * 100, { attempt: i + 1 }),
+        finished(i * 2 + 1, "step_lookup", i * 100 + 50, { attempt: i + 1, status: "error", error: "timeout" }),
+      ]).flat(),
+    );
+
+  it("returns null when the trace fits, including exactly at every limit", () => {
+    expect(findBudgetBreach(steps(4), budget)).toBeNull();
+    expect(findBudgetBreach(failedThenRetried(2), budget)).toBeNull();
+    expect(findBudgetBreach(stored([started(0, "step_planner", 0, 0), finished(1, "step_planner", 10_000)]), budget)).toBeNull();
+    expect(findBudgetBreach([], budget)).toBeNull();
+  });
+
+  it("reports the step that goes one past the step budget", () => {
+    expect(findBudgetBreach(steps(5), budget)).toEqual({
+      limit: "max_steps",
+      sequence: 8,
+      stepId: "step_s4aaaa",
+      allowed: 4,
+      actual: 5,
+      message: "Budget exceeded: step step_s4aaaa would be step 5, but the run allows 4 steps.",
+    });
+  });
+
+  it("reports the attempt after the last allowed retry", () => {
+    expect(findBudgetBreach(failedThenRetried(3), budget)).toEqual({
+      limit: "max_retries",
+      sequence: 4,
+      stepId: "step_lookup",
+      allowed: 1,
+      actual: 2,
+      message: "Budget exceeded: step step_lookup started retry 2, but the run allows 1 retry per step.",
+    });
+    expect(findBudgetBreach(failedThenRetried(1), { ...budget, maxRetries: 0 })).toBeNull();
+    expect(findBudgetBreach(failedThenRetried(2), { ...budget, maxRetries: 0 })?.message).toBe(
+      "Budget exceeded: step step_lookup started retry 1, but the run allows 0 retries per step.",
+    );
+  });
+
+  it("reports the first event past the duration budget, before other limits on the same event", () => {
+    const events = stored([started(0, "step_planner", 0, 0), finished(1, "step_planner", 10_001)]);
+    expect(findBudgetBreach(events, budget)).toMatchObject({
+      limit: "max_duration_ms",
+      sequence: 1,
+      allowed: 10_000,
+      actual: 10_001,
+      message: "Budget exceeded: event 1 (step step_planner) came 10001 ms into the run, past the 10000 ms limit.",
+    });
+    const late = steps(5).map((event) => (event.sequence === 8 ? { ...event, offsetMs: 10_001 } : event));
+    expect(findBudgetBreach(late, budget)?.limit).toBe("max_duration_ms");
+  });
+
+  it("agrees with checkTrace: a structurally valid trace has budget issues exactly when it breaches", () => {
+    const cases = [steps(4), steps(5), failedThenRetried(2), failedThenRetried(3), steps(3).map((e) => ({ ...e, offsetMs: e.offsetMs * 500 }))];
+    for (const events of cases) {
+      expect(checkTrace(events, null)).toEqual([]);
+      expect(checkTrace(events, budget).length > 0).toBe(findBudgetBreach(events, budget) !== null);
+    }
   });
 });

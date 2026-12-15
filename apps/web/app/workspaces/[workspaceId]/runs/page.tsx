@@ -13,6 +13,7 @@ import {
   STATUS_LABELS,
   timingLabel,
 } from "../../../../lib/runs";
+import { approvalsHref } from "../../../../lib/approvals";
 import { evaluationsHref } from "../../../../lib/evaluations";
 import { api } from "../../../../lib/server";
 import { ApiProblem } from "../../../api-problem";
@@ -70,7 +71,8 @@ export default async function RunListPage({ params, searchParams }: PageProps) {
       </p>
       <h1>Runs</h1>
       <p>
-        <Link href={evaluationsHref(workspace.id)}>Evaluations and regressions</Link>
+        <Link href={evaluationsHref(workspace.id)}>Evaluations and regressions</Link> ·{" "}
+        <Link href={approvalsHref(workspace.id)}>Review inbox</Link>
       </p>
 
       <form method="get" className="filters" aria-label="Filter runs">

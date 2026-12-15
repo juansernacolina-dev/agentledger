@@ -9,6 +9,7 @@ import { z } from "zod";
 import { HttpError, runNotFound } from "../errors.js";
 import {
   InvalidTraceError,
+  RunAwaitingApprovalError,
   RunNotAcceptingTraceError,
   RunNotFoundError,
   TraceConflictError,
@@ -16,6 +17,7 @@ import {
   type TraceStore,
   type WorkspaceStore,
 } from "../store/types.js";
+import { toApprovalView } from "./approvals.js";
 import { loadRun, toRunView } from "./runs.js";
 
 /** Events per request; workers send a run's trace in batches. */
@@ -82,7 +84,13 @@ export function registerTraceRoutes(
    * Appends trace events to a run. Inputs, outputs and errors are redacted
    * here, before anything reaches the store, and the response returns the
    * stored (redacted) events. Re-sending stored events is a no-op, so a
-   * worker can retry a batch; 201 means something new was stored.
+   * worker can retry a batch; 201 means something new was stored. A step
+   * that finishes with `pending_approval` opens an approval request and
+   * pauses the run; it must be the batch's last new event, and the run takes
+   * no new events until a reviewer approves it. An event past the run budget
+   * (steps, duration, retries) ends the run: the events before it are
+   * stored, the run fails with the reason, and the response is 409
+   * `budget_exceeded` with the breach and what was stored in `details`.
    */
   app.post("/v1/workspaces/:workspaceId/runs/:runId/trace-events", async (request, reply) => {
     const run = await loadRun(request, store, runs, "editor");
@@ -91,14 +99,28 @@ export function registerTraceRoutes(
 
     try {
       const result = await traces.appendTraceEvents({ workspaceId: run.workspaceId, runId: run.id, events });
+      if (result.budgetBreach !== null) {
+        throw new HttpError(409, "budget_exceeded", result.budgetBreach.message, {
+          budget: run.budget,
+          breach: result.budgetBreach,
+          appended: result.appended.length,
+          replayed: result.replayed,
+          nextSequence: result.nextSequence,
+          runStatus: "failed",
+        });
+      }
       reply.code(result.appended.length > 0 ? 201 : 200);
       return {
         appended: result.appended.length,
         replayed: result.replayed,
         nextSequence: result.nextSequence,
         events: result.appended,
+        approvals: result.approvals.map(toApprovalView),
       };
     } catch (error) {
+      if (error instanceof RunAwaitingApprovalError) {
+        throw new HttpError(409, "run_awaiting_approval", error.message);
+      }
       if (error instanceof RunNotAcceptingTraceError) {
         throw new HttpError(409, "run_not_accepting_trace", error.message);
       }

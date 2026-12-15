@@ -70,8 +70,10 @@ export interface LoadTraceFixtureResult {
 /**
  * Replays a fixture into an existing run: starts a queued run, appends the
  * fixture's (already redacted) events through the trace store and moves the
- * run to the status the trace ends in. Loading the same fixture again is a
- * no-op, because the events keep the fixture's IDs and sequences.
+ * run to the status the trace ends in. A trace that ends waiting for
+ * approval is paused by the append itself, which opens the request. Loading
+ * the same fixture again is a no-op, because the events keep the fixture's
+ * IDs and sequences.
  */
 export async function loadTraceFixture(
   stores: { runs: RunStore; traces: TraceStore },
@@ -88,16 +90,24 @@ export async function loadTraceFixture(
   if (run.status === "queued") {
     run = await stores.runs.transitionRun({ workspaceId, runId, to: "running", at: startedAt });
   }
-  const appended = await stores.traces.appendTraceEvents({ workspaceId, runId, events: fixture.events });
+  const lastOffset = fixture.events[fixture.events.length - 1]?.offsetMs ?? 0;
+  const endedAt = new Date(startedAt.getTime() + lastOffset);
+  const appended = await stores.traces.appendTraceEvents({
+    workspaceId,
+    runId,
+    events: fixture.events,
+    at: endedAt,
+  });
 
+  // A step waiting for approval has already paused the run in the append.
+  run = (await stores.runs.findRun(workspaceId, runId)) ?? run;
   const outcome = traceOutcome(fixture.events);
-  if (run.status === "running" && outcome.status !== "running") {
-    const lastOffset = fixture.events[fixture.events.length - 1]?.offsetMs ?? 0;
+  if (run.status === "running" && outcome.status !== "running" && outcome.status !== "paused") {
     run = await stores.runs.transitionRun({
       workspaceId,
       runId,
       to: outcome.status,
-      at: new Date(startedAt.getTime() + lastOffset),
+      at: endedAt,
       ...(outcome.status === "failed" ? { failureReason: outcome.failureReason } : {}),
     });
   }

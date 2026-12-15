@@ -113,11 +113,9 @@ const TEXT_RULES: readonly TextRule[] = [
   { reason: "secret", pattern: /\bgh[pousr]_[A-Za-z0-9]{20,}/g },
   { reason: "secret", pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g },
   { reason: "secret", pattern: /\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/g },
-  { reason: "email", pattern: /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g },
   {
-    reason: "card_number",
-    pattern: /(?<![\d-])\d(?:[ -]?\d){12,18}(?![\d-])/g,
-    accept: (match) => passesLuhn(match.replace(/[ -]/g, "")),
+    reason: "email",
+    pattern: /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,}/gu,
   },
   {
     reason: "phone",
@@ -135,16 +133,74 @@ export interface RedactedText {
   reasons: RedactionReason[];
 }
 
+/** Space, no-break space, figure space, narrow no-break space and hyphen. */
+const CARD_SEPARATOR = "[ \\u00a0\\u2007\\u202f-]";
+/** A run of digit groups joined by single separators, not touching other digits. */
+const DIGIT_RUN = new RegExp(`(?<!\\d)\\d+(?:${CARD_SEPARATOR}\\d+)*(?!\\d)`, "g");
+const CARD_SEPARATORS = new RegExp(CARD_SEPARATOR, "g");
+
+/**
+ * Card numbers inside a run of digit groups. A run is tried from each group
+ * boundary, longest span first, so a card printed next to other numbers
+ * (`+1 4111 1111 1111 1111`, `2026-11-25 4111…`) is still found, while one
+ * unbroken digit string is only ever judged whole. Spans keep 13–19 digits,
+ * are made of groups of at least 3 digits (so lists of small numbers and date
+ * parts never join up into one) and must pass the Luhn check.
+ */
+function redactCardNumbers(text: string): { text: string; found: boolean } {
+  let found = false;
+  const result = text.replace(DIGIT_RUN, (run) => {
+    const groups = [...run.matchAll(/\d+/g)].map((group) => ({
+      start: group.index,
+      end: group.index + group[0].length,
+      digits: group[0].length,
+    }));
+    let out = "";
+    let copied = 0;
+    let i = 0;
+    while (i < groups.length) {
+      let matchEnd = -1;
+      let digits = 0;
+      for (let j = i; j < groups.length; j += 1) {
+        if (groups[j]!.digits < 3) break;
+        digits += groups[j]!.digits;
+        if (digits > 19) break;
+        if (digits >= 13 && passesLuhn(run.slice(groups[i]!.start, groups[j]!.end).replace(CARD_SEPARATORS, ""))) {
+          matchEnd = j;
+        }
+      }
+      if (matchEnd === -1) {
+        i += 1;
+        continue;
+      }
+      out += run.slice(copied, groups[i]!.start) + redactionMarker("card_number");
+      copied = groups[matchEnd]!.end;
+      found = true;
+      i = matchEnd + 1;
+    }
+    return out + run.slice(copied);
+  });
+  return { text: result, found };
+}
+
 /** Replaces secrets and personal data found inside free text. */
 export function redactText(text: string): RedactedText {
   const reasons: RedactionReason[] = [];
+  const note = (reason: RedactionReason) => {
+    if (!reasons.includes(reason)) reasons.push(reason);
+  };
   let result = text;
   for (const rule of TEXT_RULES) {
     result = result.replace(rule.pattern, (match) => {
       if (rule.accept !== undefined && !rule.accept(match)) return match;
-      if (!reasons.includes(rule.reason)) reasons.push(rule.reason);
+      note(rule.reason);
       return redactionMarker(rule.reason);
     });
+    if (rule.reason === "email") {
+      const cards = redactCardNumbers(result);
+      result = cards.text;
+      if (cards.found) note("card_number");
+    }
   }
   return { text: result, reasons };
 }
@@ -181,22 +237,25 @@ export function redactJson<T extends JsonValue>(value: T, path = ""): RedactedJs
     }
     if (current !== null && typeof current === "object") {
       const out: JsonObject = {};
-      for (const [rawKey, child] of Object.entries(current)) {
-        const redactedKey = redactText(rawKey);
+      const entries = Object.entries(current).map(([rawKey, child]) => ({ rawKey, child, redactedKey: redactText(rawKey) }));
+      // Keys that stay as they are, so a numbered redacted key never takes (or
+      // is overwritten by) one of them, whatever order they come in.
+      const keptKeys = new Set(entries.filter((entry) => entry.redactedKey.reasons.length === 0).map((entry) => entry.rawKey));
+      for (const { rawKey, child, redactedKey } of entries) {
         let key = redactedKey.text;
         if (redactedKey.reasons.length > 0) {
           // Keep keys unique when several of them are redacted.
           let n = 1;
-          while (Object.hasOwn(out, `${redactedKey.text}#${n}`)) n += 1;
+          while (Object.hasOwn(out, `${redactedKey.text}#${n}`) || keptKeys.has(`${redactedKey.text}#${n}`)) n += 1;
           key = `${redactedKey.text}#${n}`;
           for (const reason of redactedKey.reasons) redactions.push({ path: childPath(at, key), reason });
         }
         const fieldReason = sensitiveFieldReason(rawKey);
         if (fieldReason !== null && !isMarker(child, fieldReason)) {
-          out[key] = redactionMarker(fieldReason);
+          setOwn(out, key, redactionMarker(fieldReason));
           redactions.push({ path: childPath(at, key), reason: fieldReason });
         } else {
-          out[key] = visit(child, childPath(at, key));
+          setOwn(out, key, visit(child, childPath(at, key)));
         }
       }
       return out;
@@ -205,6 +264,15 @@ export function redactJson<T extends JsonValue>(value: T, path = ""): RedactedJs
   };
 
   return { value: visit(value, path) as T, redactions };
+}
+
+/**
+ * Adds `key` as an own property. A plain assignment of `__proto__` would
+ * replace the copy's prototype instead (dropping the key and making its
+ * fields look inherited), so keys from untrusted payloads are defined.
+ */
+function setOwn(target: JsonObject, key: string, value: JsonValue): void {
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
 }
 
 /** Already redacted with this reason: redacting again must not add a record. */
