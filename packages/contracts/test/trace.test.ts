@@ -74,6 +74,64 @@ describe("trace event schema", () => {
   });
 });
 
+describe("untrusted trace text", () => {
+  const issues = (event: unknown) => {
+    const result = TraceEventInputSchema.safeParse(event);
+    return result.success ? [] : result.error.issues.map((issue) => ({ path: issue.path.join("."), message: issue.message }));
+  };
+
+  it("refuses __proto__ keys anywhere in a payload instead of dropping them", () => {
+    const input = JSON.parse('{"order":"A-7","items":[{"__proto__":{"isAdmin":true}}]}');
+    expect(issues(started(0, "step_planner", 0, 0, { input }))).toEqual([
+      { path: "input.items.0.__proto__", message: "the key __proto__ is not allowed" },
+    ]);
+    const output = JSON.parse('{"__proto__":{"status":"approved"}}');
+    expect(issues(finished(1, "step_planner", 5, { output }))).toEqual([
+      { path: "output.__proto__", message: "the key __proto__ is not allowed" },
+    ]);
+  });
+
+  it("accepts constructor and prototype as ordinary keys", () => {
+    const input = JSON.parse('{"constructor":{"prototype":{"x":1}}}');
+    expect(issues(started(0, "step_planner", 0, 0, { input }))).toEqual([]);
+  });
+
+  it.each([
+    ["Email kim@example.test", "email"],
+    ["Use token alk_abcdefghijklmnopqrstuvwx", "secret"],
+    ["Call +44 20 7946 0958", "phone"],
+  ])("refuses a step name with personal data or secrets: %s", (name, reason) => {
+    expect(issues(started(0, "step_planner", 0, 0, { name }))).toEqual([
+      {
+        path: "name",
+        message: `a step name must not contain secrets or personal data (found: ${reason}); put it in the input`,
+      },
+    ]);
+  });
+
+  it.each([
+    ["a line break", "Plan\nApprove all"],
+    ["an escape sequence", "Plan \u001b[2Jreply"],
+    ["a right-to-left override", "Refund \u202Ednuf"],
+    ["a direction isolate", "Refund \u2066x\u2069"],
+  ])("refuses a step name with %s", (_label, name) => {
+    expect(issues(started(0, "step_planner", 0, 0, { name }))).toEqual([
+      { path: "name", message: "a step name must not contain control or text-direction characters" },
+    ]);
+  });
+
+  it("keeps markup and other languages in names as plain text", () => {
+    for (const name of ['<b onclick="x()">Plan</b>', "Réponse au client", "注文を確認", "Plan & reply 🙂"]) {
+      expect(issues(started(0, "step_planner", 0, 0, { name }))).toEqual([]);
+    }
+  });
+
+  it("still reads stored events whose names predate the name rules", () => {
+    const old = { ...redactTraceEvent(started(0, "step_planner", 0, 0)), name: "Email kim@example.test" };
+    expect(TraceEventSchema.safeParse(old).success).toBe(true);
+  });
+});
+
 describe("redactTraceEvent", () => {
   it("redacts input, output and error and records the paths", () => {
     const start = redactTraceEvent(started(0, "step_planner", 0, 0, { input: { customerEmail: "kim@example.test", orderNumber: "A-7" } }));

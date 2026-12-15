@@ -53,8 +53,29 @@ function depthOf(value: JsonValue): number {
   return 0;
 }
 
+/** The path of every `__proto__` key in a parsed JSON value. */
+function protoKeyPaths(value: unknown, at: (string | number)[] = []): (string | number)[][] {
+  if (Array.isArray(value)) return value.flatMap((item, index) => protoKeyPaths(item, [...at, index]));
+  if (value === null || typeof value !== "object") return [];
+  return Object.keys(value).flatMap((key) => [
+    ...(key === "__proto__" ? [[...at, key]] : []),
+    ...protoKeyPaths((value as Record<string, unknown>)[key], [...at, key]),
+  ]);
+}
+
+/**
+ * Payloads are JSON objects of at most 16 KiB and 12 levels. A `__proto__`
+ * key is refused by name: Zod's record parser would silently drop it, and a
+ * trace must not lose part of what the reporter sent without saying so.
+ */
 export const TracePayloadSchema = z
-  .record(JsonValueSchema)
+  .unknown()
+  .superRefine((value, ctx) => {
+    for (const path of protoKeyPaths(value)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path, message: "the key __proto__ is not allowed" });
+    }
+  })
+  .pipe(z.record(JsonValueSchema))
   .superRefine((payload, ctx) => {
     if (utf8.encode(JSON.stringify(payload)).length > MAX_TRACE_PAYLOAD_BYTES) {
       ctx.addIssue({
@@ -133,10 +154,39 @@ function refineEvent(
   }
 }
 
+/** Control characters and the bidirectional overrides/isolates that can make a label read differently. */
+const UNSAFE_LABEL_CHARACTERS = /[\p{Cc}\u200E\u200F\u202A-\u202E\u2066-\u2069]/u;
+
+/**
+ * Step names are labels shown in run lists and the review inbox, and they are
+ * stored as sent (only inputs, outputs and errors are redacted). So a name
+ * that would need redaction, or that hides text direction or line breaks, is
+ * refused: the data belongs in the step input.
+ */
+function refineStepName(event: { type: string; name?: string }, ctx: z.RefinementCtx): void {
+  if (event.type !== "step_started" || event.name === undefined) return;
+  const { reasons } = redactText(event.name);
+  if (reasons.length > 0) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["name"],
+      message: `a step name must not contain secrets or personal data (found: ${reasons.join(", ")}); put it in the input`,
+    });
+  }
+  if (UNSAFE_LABEL_CHARACTERS.test(event.name)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["name"],
+      message: "a step name must not contain control or text-direction characters",
+    });
+  }
+}
+
 /** A trace event as reported by a worker, before redaction. */
 export const TraceEventInputSchema = z
   .discriminatedUnion("type", [z.object(stepStartedFields).strict(), z.object(stepFinishedFields).strict()])
-  .superRefine(refineEvent);
+  .superRefine(refineEvent)
+  .superRefine(refineStepName);
 export type TraceEventInput = z.infer<typeof TraceEventInputSchema>;
 
 /** A stored trace event: redacted, with the list of what was removed. */

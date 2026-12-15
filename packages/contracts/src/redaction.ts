@@ -193,10 +193,10 @@ export function redactJson<T extends JsonValue>(value: T, path = ""): RedactedJs
         }
         const fieldReason = sensitiveFieldReason(rawKey);
         if (fieldReason !== null && !isMarker(child, fieldReason)) {
-          out[key] = redactionMarker(fieldReason);
+          setOwn(out, key, redactionMarker(fieldReason));
           redactions.push({ path: childPath(at, key), reason: fieldReason });
         } else {
-          out[key] = visit(child, childPath(at, key));
+          setOwn(out, key, visit(child, childPath(at, key)));
         }
       }
       return out;
@@ -205,6 +205,15 @@ export function redactJson<T extends JsonValue>(value: T, path = ""): RedactedJs
   };
 
   return { value: visit(value, path) as T, redactions };
+}
+
+/**
+ * Adds `key` as an own property. A plain assignment of `__proto__` would
+ * replace the copy's prototype instead (dropping the key and making its
+ * fields look inherited), so keys from untrusted payloads are defined.
+ */
+function setOwn(target: JsonObject, key: string, value: JsonValue): void {
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
 }
 
 /** Already redacted with this reason: redacting again must not add a record. */
