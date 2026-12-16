@@ -7,6 +7,7 @@ import {
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { HttpError, runNotFound } from "../errors.js";
+import { record } from "../obs/telemetry.js";
 import {
   InvalidTraceError,
   RunAwaitingApprovalError,
@@ -99,7 +100,9 @@ export function registerTraceRoutes(
 
     try {
       const result = await traces.appendTraceEvents({ workspaceId: run.workspaceId, runId: run.id, events });
+      const counts = { stored: result.appended.length, replayed: result.replayed, approvalsOpened: result.approvals.length };
       if (result.budgetBreach !== null) {
+        record.traceAppend("budget_exceeded", counts);
         throw new HttpError(409, "budget_exceeded", result.budgetBreach.message, {
           budget: run.budget,
           breach: result.budgetBreach,
@@ -109,6 +112,7 @@ export function registerTraceRoutes(
           runStatus: "failed",
         });
       }
+      record.traceAppend(result.appended.length > 0 ? "stored" : "replayed", counts);
       reply.code(result.appended.length > 0 ? 201 : 200);
       return {
         appended: result.appended.length,
@@ -119,15 +123,19 @@ export function registerTraceRoutes(
       };
     } catch (error) {
       if (error instanceof RunAwaitingApprovalError) {
+        record.traceAppend("awaiting_approval");
         throw new HttpError(409, "run_awaiting_approval", error.message);
       }
       if (error instanceof RunNotAcceptingTraceError) {
+        record.traceAppend("not_accepting");
         throw new HttpError(409, "run_not_accepting_trace", error.message);
       }
       if (error instanceof TraceConflictError) {
+        record.traceAppend("conflict");
         throw new HttpError(409, error.code, error.message, { nextSequence: error.nextSequence });
       }
       if (error instanceof InvalidTraceError) {
+        record.traceAppend("invalid");
         throw new HttpError(422, "invalid_trace", error.message, error.issues);
       }
       if (error instanceof RunNotFoundError) throw runNotFound();

@@ -33,9 +33,9 @@ jobs:
       - name: Lint
         run: pnpm lint
 
-      # The apps consume @agentledger/contracts through its built output.
-      - name: Build shared contracts
-        run: pnpm --filter @agentledger/contracts build
+      # The apps consume the shared packages (contracts, telemetry) through their built output.
+      - name: Build shared packages
+        run: pnpm --filter "./packages/*" build
 
       - name: Typecheck
         run: pnpm typecheck

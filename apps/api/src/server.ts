@@ -1,6 +1,7 @@
 import Fastify, { type FastifyError, type FastifyServerOptions } from "fastify";
 import { ZodError } from "zod";
 import { HttpError } from "./errors.js";
+import { registerRequestTelemetry } from "./obs/telemetry.js";
 import { registerAgentRoutes } from "./routes/agents.js";
 import { registerApprovalRoutes } from "./routes/approvals.js";
 import { registerEvaluationRoutes } from "./routes/evaluations.js";
@@ -32,6 +33,7 @@ export function buildServer({ store, agents, runs, traces, evaluations, approval
   // Fastify's default request serializer logs method and URL only, never headers,
   // so bearer tokens stay out of the logs.
   const app = Fastify({ logger });
+  registerRequestTelemetry(app);
 
   app.setErrorHandler((error: FastifyError | HttpError | ZodError, request, reply) => {
     if (error instanceof HttpError) {

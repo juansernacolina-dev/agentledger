@@ -10,6 +10,7 @@ import {
   type RunStore,
   type TraceStore,
 } from "../store/types.js";
+import { ATTR, inSpan, record } from "../obs/telemetry.js";
 import { loadTraceFixture, readTraceFixture } from "../traces/fixture.js";
 
 export interface FixtureRunnerStores {
@@ -93,23 +94,60 @@ export async function runFixtureEvaluation(
     throw new Error("The suite or agent version does not belong to this evaluation run.");
   }
 
-  if (evaluationRun.status === "running") {
-    const done = new Set(
-      (await stores.evaluations.listCaseResults(workspaceId, evaluationRun.id)).map((result) => result.caseKey),
-    );
-    const cases = suiteVersion.definition.cases;
-    for (const [position, evaluationCase] of cases.entries()) {
-      if (done.has(evaluationCase.key)) continue;
-      await runCase(stores, input, readFixture, position, evaluationCase);
+  const attributes = {
+    [ATTR.workspaceId]: workspaceId,
+    [ATTR.evaluationRunId]: evaluationRun.id,
+    [ATTR.suiteVersionId]: suiteVersion.id,
+    [ATTR.agentVersionId]: agentVersion.id,
+    [ATTR.caseCount]: suiteVersion.definition.cases.length,
+  };
+  return inSpan("evaluation.run", attributes, async (span) => {
+    const wasRunning = evaluationRun.status === "running";
+    let casesRun = 0;
+    if (wasRunning) {
+      const done = new Set(
+        (await stores.evaluations.listCaseResults(workspaceId, evaluationRun.id)).map((result) => result.caseKey),
+      );
+      const cases = suiteVersion.definition.cases;
+      for (const [position, evaluationCase] of cases.entries()) {
+        if (done.has(evaluationCase.key)) continue;
+        await runCase(stores, input, readFixture, position, evaluationCase);
+        casesRun += 1;
+      }
     }
-  }
 
-  const completed = await stores.evaluations.completeEvaluationRun(workspaceId, evaluationRun.id, input.now());
-  const results = await stores.evaluations.listCaseResults(workspaceId, evaluationRun.id);
-  return { evaluationRun: completed, results };
+    const completed = await stores.evaluations.completeEvaluationRun(workspaceId, evaluationRun.id, input.now());
+    const results = await stores.evaluations.listCaseResults(workspaceId, evaluationRun.id);
+    const passed = completed.counts !== null && completed.counts.failed === 0 && completed.counts.errored === 0;
+    span.setAttributes({ [ATTR.casesRun]: casesRun, [ATTR.outcome]: passed ? "passed" : "not_passed" });
+    // A resumed call for an evaluation that had already completed is not counted again.
+    if (wasRunning) record.evaluationRun(passed);
+    return { evaluationRun: completed, results };
+  });
 }
 
-async function runCase(
+function runCase(
+  stores: FixtureRunnerStores,
+  input: FixtureRunInput,
+  readFixture: (name: string) => TraceFixture,
+  position: number,
+  evaluationCase: EvaluationCase,
+): Promise<EvaluationCaseResultRecord> {
+  const attributes = {
+    [ATTR.evaluationRunId]: input.evaluationRun.id,
+    [ATTR.caseKey]: evaluationCase.key,
+    [ATTR.casePosition]: position,
+  };
+  return inSpan("evaluation.case", attributes, async (span) => {
+    const result = await judgeCase(stores, input, readFixture, position, evaluationCase);
+    span.setAttributes({ [ATTR.runId]: result.runId, [ATTR.outcome]: result.outcome });
+    if (result.error !== null) span.setAttribute(ATTR.errorCode, result.error.code);
+    record.evaluationCase(result.outcome);
+    return result;
+  });
+}
+
+async function judgeCase(
   stores: FixtureRunnerStores,
   input: FixtureRunInput,
   readFixture: (name: string) => TraceFixture,
