@@ -45,3 +45,53 @@ jobs:
 
       - name: Build
         run: pnpm build
+
+  containers:
+    name: Release images
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build images
+        run: |
+          for target in api worker web; do
+            docker build --target "$target" --tag "agentledger-$target:ci" .
+          done
+
+      # Same order as the Compose `app` profile: migrate + seed, API, worker, web.
+      - name: Run the stack
+        env:
+          POSTGRES_PASSWORD: ci-only-password
+        run: |
+          docker network create agentledger
+          docker run -d --name postgres --network agentledger \
+            -e POSTGRES_USER=agentledger -e POSTGRES_PASSWORD="$POSTGRES_PASSWORD" -e POSTGRES_DB=agentledger \
+            postgres:16.6-alpine
+          for _ in $(seq 1 30); do
+            docker exec postgres pg_isready -U agentledger -d agentledger && break
+            sleep 2
+          done
+          url="postgresql://agentledger:${POSTGRES_PASSWORD}@postgres:5432/agentledger"
+          docker run --rm --network agentledger -e DATABASE_URL="$url" -e AGENTLEDGER_SEED_DEMO=true \
+            agentledger-api:ci migrate | tee seed.log
+          token="$(awk '/ava.admin@example.test/ { print $2 }' seed.log)"
+          test -n "$token"
+          docker run -d --name api --network agentledger -e DATABASE_URL="$url" -p 127.0.0.1:4000:4000 agentledger-api:ci
+          docker run --rm agentledger-worker:ci
+          docker run -d --name web --network agentledger -p 127.0.0.1:3000:3000 \
+            -e AGENTLEDGER_API_URL=http://api:4000 -e AGENTLEDGER_API_TOKEN="$token" agentledger-web:ci
+          for service in api web; do
+            for _ in $(seq 1 30); do
+              [ "$(docker inspect -f '{{.State.Health.Status}}' "$service")" = healthy ] && break
+              sleep 2
+            done
+            test "$(docker inspect -f '{{.State.Health.Status}}' "$service")" = healthy
+          done
+          curl -fsS http://127.0.0.1:4000/health
+          curl -fsS http://127.0.0.1:3000/health
+          curl -fsS http://127.0.0.1:3000/workspaces/ws_acmesupport/runs | grep -q run_acmerefund8steps
+
+      - name: Container logs
+        if: failure()
+        run: docker logs api; docker logs web

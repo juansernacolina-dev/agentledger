@@ -88,6 +88,8 @@ docker compose up -d
 
 See [`infra/README.md`](infra/README.md) for details.
 
+The whole app also runs from release images: `docker compose --profile app up -d --build` (or `pnpm app:up`) builds the `api`, `worker` and `web` targets of the root `Dockerfile`, applies the migrations and starts the API on port 4000 and the web app on port 3000. See [Release images and deployment](docs/operations/deployment.md) for the first start with demo data.
+
 ### API
 
 ```bash
@@ -158,6 +160,7 @@ Errors share one shape: `{ "error": { "code": "...", "message": "...", "details"
 ### Operations
 
 - [Provider settings](docs/operations/providers.md) — which model providers an agent version can name and what each does today (only `fixture` runs; no paid key is needed or read), and every environment variable the API, worker and web app read.
+- [Release images and deployment](docs/operations/deployment.md) — the `api`, `worker` and `web` images, the API image's `migrate`/`seed` commands, start order and the Compose `app` profile.
 - [Recovery guide](docs/operations/recovery.md) — retrying lost requests, error codes and what to do about them, resuming interrupted evaluations, revoking a leaked token, backup and restore, failed migrations.
 
 ### Observability

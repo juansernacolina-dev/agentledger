@@ -32,7 +32,7 @@ Every environment variable a process reads. `apps/api/test/operations-docs.test.
 | Variable | Read by | Default | Meaning |
 |---|---|---|---|
 | `DATABASE_URL` | api | none (required) | PostgreSQL connection string for Prisma; also used by `db:deploy` and `db:seed` |
-| `API_PORT` | api | `4000` | Port the API listens on (all interfaces) |
+| `API_PORT` | api | `4000` | Port the API listens on (all interfaces); with the `app` profile, the host port the API container is published on |
 | `AGENTLEDGER_OTEL` | api, worker | `off` | Telemetry: `off`, `otlp` or `console` |
 | `OTEL_SERVICE_NAME` | api, worker | `agentledger-api` / `agentledger-worker` | Service name on spans and metrics |
 | `AGENTLEDGER_VERSION` | api, worker | unset | Optional `service.version` |
@@ -40,6 +40,9 @@ Every environment variable a process reads. `apps/api/test/operations-docs.test.
 | `OTEL_EXPORTER_OTLP_*` | api, worker (OTel exporters) | endpoint `http://localhost:4318` | Collector endpoint, headers and timeout for `otlp` |
 | `AGENTLEDGER_API_URL` | web | `http://localhost:4000` | API base URL, used on the server only |
 | `AGENTLEDGER_API_TOKEN` | web | unset | API token the web server sends; never reaches the browser |
+| `AGENTLEDGER_SEED_DEMO` | `docker-entrypoint.sh` (`migrate`) | `false` | `true` loads the synthetic demo workspaces after the migrations and prints their tokens; local use only |
+| `AGENTLEDGER_WEB_STANDALONE` | `next build` (Dockerfile) | unset | `1` builds Next.js's standalone server for the release image |
+| `WEB_PORT` | compose | `3000` | Host port of the web container (`app` profile) |
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` / `POSTGRES_PORT` | compose | `agentledger` / required / `agentledger` / `5432` | Local PostgreSQL container |
 | `REDIS_PORT` | compose | `6379` | Local Redis container |
 | `TEST_DATABASE_URL` | unused | — | Reserved in `.env.example` for database-backed tests; no test reads it yet |
