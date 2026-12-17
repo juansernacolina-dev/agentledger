@@ -407,6 +407,7 @@ describe("API security", () => {
         payload: { suiteId: d.suiteId, suiteVersion: 1, agentId: d.agentId, agentVersion: 1, mode: "fixture" },
       },
       { method: "GET", url: `/v1/workspaces/${ws}/evaluation-runs/${d.evaluationRunId}` },
+      { method: "POST", url: `/v1/workspaces/${ws}/evaluation-runs/${d.evaluationRunId}/resume` },
       { method: "GET", url: `/v1/workspaces/${ws}/evaluation-comparisons?baseline=${d.evaluationRunId}&candidate=${d.evaluationRunId}` },
     ] as const;
 
@@ -429,7 +430,7 @@ describe("API security", () => {
 
       const acmeRoutes = routes(ACME, d);
       const missingRoutes = routes(MISSING, d);
-      expect(acmeRoutes).toHaveLength(27);
+      expect(acmeRoutes).toHaveLength(28);
       for (const [index, route] of acmeRoutes.entries()) {
         const intruder = await app.inject({ ...route, headers: auth(tokens.globex) });
         const missing = await app.inject({ ...missingRoutes[index]!, headers: auth(tokens.globex) });
@@ -472,6 +473,7 @@ describe("API security", () => {
         [`GET /v1/workspaces/${GLOBEX}/evaluation-suites/${d.suiteId}/versions/1`]: "suite_not_found",
         [`POST /v1/workspaces/${GLOBEX}/evaluation-runs`]: "suite_not_found",
         [`GET /v1/workspaces/${GLOBEX}/evaluation-runs/${d.evaluationRunId}`]: "evaluation_run_not_found",
+        [`POST /v1/workspaces/${GLOBEX}/evaluation-runs/${d.evaluationRunId}/resume`]: "evaluation_run_not_found",
         [`GET /v1/workspaces/${GLOBEX}/evaluation-comparisons?baseline=${d.evaluationRunId}&candidate=${d.evaluationRunId}`]:
           "evaluation_run_not_found",
       };

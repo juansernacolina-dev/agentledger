@@ -144,6 +144,29 @@ export interface EvaluationRouteStores {
 
 export function registerEvaluationRoutes(app: FastifyInstance, stores: EvaluationRouteStores): void {
   const { store, agents, evaluations } = stores;
+  /**
+   * Evaluations this process is judging right now. The runner is resumable,
+   * but two runners on one evaluation would each create judged runs for the
+   * same open cases; refusing the second keeps a resume from overlapping the
+   * request (or another resume) that is still working on it.
+   */
+  const inProgress = new Set<string>();
+
+  async function judge<T>(evaluationRunId: string, work: () => Promise<T>): Promise<T> {
+    if (inProgress.has(evaluationRunId)) {
+      throw new HttpError(
+        409,
+        "evaluation_in_progress",
+        "This evaluation is still being judged; try again once that request has finished.",
+      );
+    }
+    inProgress.add(evaluationRunId);
+    try {
+      return await work();
+    } finally {
+      inProgress.delete(evaluationRunId);
+    }
+  }
 
   async function resolveSuite(request: FastifyRequest, required: WorkspaceRole) {
     const params = SuiteParams.parse(request.params);
@@ -249,19 +272,89 @@ export function registerEvaluationRoutes(app: FastifyInstance, stores: Evaluatio
       createdById: user.id,
       createdAt: new Date(),
     });
-    const result = await runFixtureEvaluation(stores, {
-      evaluationRun,
-      suiteVersion,
-      agentVersion,
-      createdById: user.id,
-      now: () => new Date(),
-      newRunId: () => newId("run"),
-    });
+    const result = await judge(evaluationRun.id, () =>
+      runFixtureEvaluation(stores, {
+        evaluationRun,
+        suiteVersion,
+        agentVersion,
+        createdById: user.id,
+        now: () => new Date(),
+        newRunId: () => newId("run"),
+      }),
+    );
     reply.code(201);
     return {
       evaluationRun: toEvaluationRunView(result.evaluationRun),
       results: result.results.map(toCaseResultView),
     };
+  });
+
+  /**
+   * Finishes an evaluation that was interrupted (API restart, lost database
+   * connection) while it was being judged: cases that already have a result
+   * keep it, the others are replayed, and the evaluation completes. Repeating
+   * the call on a completed evaluation changes nothing (`resumed: false`).
+   */
+  app.post("/v1/workspaces/:workspaceId/evaluation-runs/:evaluationRunId/resume", async (request) => {
+    const params = EvaluationRunParams.parse(request.params);
+    const { user, membership } = await requireMembership(
+      request,
+      store,
+      parseWorkspaceId(request.params),
+      "editor",
+    );
+    const workspaceId = membership.workspace.id;
+    const id = EvaluationRunIdSchema.safeParse(params.evaluationRunId);
+    const evaluationRun = id.success ? await evaluations.findEvaluationRun(workspaceId, id.data) : null;
+    if (evaluationRun === null) throw evaluationRunNotFound();
+
+    return judge(evaluationRun.id, async () => {
+      // Read again inside the guard: a request that just finished may have completed it.
+      const current = (await evaluations.findEvaluationRun(workspaceId, evaluationRun.id)) ?? evaluationRun;
+      if (current.status === "completed") {
+        const results = await evaluations.listCaseResults(workspaceId, current.id);
+        return {
+          resumed: false,
+          casesRun: 0,
+          evaluationRun: toEvaluationRunView(current),
+          results: results.map(toCaseResultView),
+        };
+      }
+
+      const suite = await evaluations.findSuite(workspaceId, current.suiteId);
+      const suiteVersion =
+        suite === null ? null : await evaluations.findSuiteVersion(workspaceId, suite.id, current.suiteVersion);
+      const agentVersion = await agents.findVersion(workspaceId, current.agentId, current.agentVersion);
+      if (suiteVersion === null || agentVersion === null) {
+        // Versions are immutable and never deleted, so this means corrupted data.
+        throw new Error("The evaluation's suite or agent version is missing.");
+      }
+      const problems = checkCaseFixtures(suiteVersion.definition.cases);
+      if (problems.length > 0) {
+        throw new HttpError(
+          422,
+          "fixtures_unavailable",
+          "Every case needs a readable trace fixture for a fixture evaluation.",
+          problems,
+        );
+      }
+
+      const before = (await evaluations.listCaseResults(workspaceId, current.id)).length;
+      const result = await runFixtureEvaluation(stores, {
+        evaluationRun: current,
+        suiteVersion,
+        agentVersion,
+        createdById: user.id,
+        now: () => new Date(),
+        newRunId: () => newId("run"),
+      });
+      return {
+        resumed: true,
+        casesRun: result.results.length - before,
+        evaluationRun: toEvaluationRunView(result.evaluationRun),
+        results: result.results.map(toCaseResultView),
+      };
+    });
   });
 
   app.get("/v1/workspaces/:workspaceId/evaluation-runs", async (request) => {
