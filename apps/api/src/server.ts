@@ -27,12 +27,31 @@ export interface ServerOptions {
   /** Approval routes are registered only when a store is given. */
   approvals?: ApprovalStore;
   logger?: FastifyServerOptions["logger"];
+  /** Called once for every registered route (HEAD routes Fastify adds for GET excluded); used for the route inventory in docs/api.md. */
+  onRoute?: (route: { method: string; url: string }) => void;
 }
 
-export function buildServer({ store, agents, runs, traces, evaluations, approvals, logger = true }: ServerOptions) {
+export function buildServer({
+  store,
+  agents,
+  runs,
+  traces,
+  evaluations,
+  approvals,
+  logger = true,
+  onRoute,
+}: ServerOptions) {
   // Fastify's default request serializer logs method and URL only, never headers,
   // so bearer tokens stay out of the logs.
   const app = Fastify({ logger });
+  if (onRoute !== undefined) {
+    app.addHook("onRoute", (route) => {
+      const methods = Array.isArray(route.method) ? route.method : [route.method];
+      for (const method of methods) {
+        if (method !== "HEAD") onRoute({ method, url: route.url });
+      }
+    });
+  }
   registerRequestTelemetry(app);
 
   app.setErrorHandler((error: FastifyError | HttpError | ZodError, request, reply) => {

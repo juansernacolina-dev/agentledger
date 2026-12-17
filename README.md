@@ -102,38 +102,7 @@ pnpm --filter @agentledger/api dev        # http://localhost:4000
 
 Requests use `Authorization: Bearer <token>`. Workspace roles, from least to most privileged: `viewer`, `reviewer`, `editor`, `admin`. A workspace you are not a member of answers `404`, exactly like one that does not exist.
 
-| Method | Path | Role |
-|---|---|---|
-| `GET` | `/health` | public |
-| `GET` | `/v1/workspaces` | any signed-in user (lists own workspaces) |
-| `POST` | `/v1/workspaces` | any signed-in user (becomes `admin`) |
-| `GET` | `/v1/workspaces/:workspaceId` | `viewer` |
-| `GET` | `/v1/workspaces/:workspaceId/members` | `admin` |
-| `GET` | `/v1/workspaces/:workspaceId/agents` | `viewer` |
-| `POST` | `/v1/workspaces/:workspaceId/agents` | `editor` |
-| `GET` | `/v1/workspaces/:workspaceId/agents/:agentId` | `viewer` |
-| `GET` | `/v1/workspaces/:workspaceId/agents/:agentId/versions` | `viewer` (newest first, without config) |
-| `POST` | `/v1/workspaces/:workspaceId/agents/:agentId/versions` | `editor` |
-| `GET` | `/v1/workspaces/:workspaceId/agents/:agentId/versions/:version` | `viewer` (full config) |
-| `POST` | `/v1/workspaces/:workspaceId/runs` | `editor` |
-| `GET` | `/v1/workspaces/:workspaceId/runs` | `viewer` (newest first; `agentId`, `status`, `limit` ≤ 100, `cursor`) |
-| `GET` | `/v1/workspaces/:workspaceId/runs/:runId` | `viewer` (with input and steps from the trace) |
-| `POST` | `/v1/workspaces/:workspaceId/runs/:runId/cancel` | `editor` |
-| `POST` | `/v1/workspaces/:workspaceId/runs/:runId/trace-events` | `editor` (up to 100 events per request) |
-| `GET` | `/v1/workspaces/:workspaceId/runs/:runId/trace-events` | `viewer` (redacted events by sequence; `after`, `limit` ≤ 500) |
-| `GET` | `/v1/workspaces/:workspaceId/runs/:runId/trace` | `viewer` (run + trace waterfall) |
-| `GET` | `/v1/workspaces/:workspaceId/evaluation-suites` | `viewer` |
-| `POST` | `/v1/workspaces/:workspaceId/evaluation-suites` | `editor` (`{ "definition" }`, ≤ 256 KB) |
-| `GET` | `/v1/workspaces/:workspaceId/evaluation-suites/:suiteId` | `viewer` (with versions, newest first) |
-| `GET` | `/v1/workspaces/:workspaceId/evaluation-suites/:suiteId/versions/:version` | `viewer` (full definition) |
-| `POST` | `/v1/workspaces/:workspaceId/evaluation-runs` | `editor` |
-| `GET` | `/v1/workspaces/:workspaceId/evaluation-runs` | `viewer` (newest first, `limit` ≤ 50) |
-| `GET` | `/v1/workspaces/:workspaceId/evaluation-runs/:evaluationRunId` | `viewer` (with case results) |
-| `POST` | `/v1/workspaces/:workspaceId/evaluation-runs/:evaluationRunId/resume` | `editor` (finishes an interrupted evaluation) |
-| `GET` | `/v1/workspaces/:workspaceId/evaluation-comparisons?baseline=&candidate=` | `viewer` |
-| `GET` | `/v1/workspaces/:workspaceId/approvals` | `viewer` (newest first; `status`, `runId`, `limit` ≤ 100) |
-| `GET` | `/v1/workspaces/:workspaceId/approvals/:approvalId` | `viewer` |
-| `POST` | `/v1/workspaces/:workspaceId/approvals/:approvalId/decision` | `reviewer`, not the person who started the run |
+Every route, who may call it and every error code are listed in the [API reference](docs/api.md), which `apps/api/test/api-docs.test.ts` keeps equal to the code. An end-to-end walkthrough of the built API and web app against PostgreSQL runs with `pnpm e2e` (see [e2e/README.md](e2e/README.md)).
 
 Errors share one shape: `{ "error": { "code": "...", "message": "...", "details"?: ... } }`.
 

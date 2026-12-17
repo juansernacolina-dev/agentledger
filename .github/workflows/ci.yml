@@ -46,6 +46,46 @@ jobs:
       - name: Build
         run: pnpm build
 
+  e2e:
+    name: End-to-end walkthrough
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16.6-alpine
+        env:
+          POSTGRES_USER: agentledger
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: agentledger_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U agentledger -d agentledger_e2e"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://agentledger:ci-only-password@localhost:5432/agentledger_e2e
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install dependencies
+        run: pnpm install --no-frozen-lockfile
+
+      # Builds every package, migrates and seeds the database, then walks through the API and web app.
+      - name: Walkthrough
+        run: pnpm e2e
+
+      # Every run adds its own records, so a second run on the same database must pass too.
+      - name: Walkthrough again on the same database
+        run: pnpm --filter @agentledger/e2e e2e
+
   containers:
     name: Release images
     runs-on: ubuntu-latest

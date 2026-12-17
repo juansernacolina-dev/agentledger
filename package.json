@@ -12,6 +12,7 @@
     "lint": "eslint .",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
+    "e2e": "pnpm build && pnpm --filter @agentledger/e2e e2e",
     "app:up": "docker compose --profile app up -d --build",
     "app:down": "docker compose --profile app down"
   },
