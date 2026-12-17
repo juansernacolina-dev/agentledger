@@ -445,6 +445,106 @@ describe("evaluation suites and fixture runs", () => {
     });
   });
 
+  describe("resuming interrupted evaluations", () => {
+    const resume = (evaluationRunId: string, headers = editor, workspaceId = ACME) =>
+      app.inject({
+        method: "POST",
+        url: `/v1/workspaces/${workspaceId}/evaluation-runs/${evaluationRunId}/resume`,
+        headers,
+      });
+
+    /** An evaluation whose first attempt died after storing one of two case results. */
+    async function interrupted() {
+      const published = await evaluations.publishSuite({
+        workspaceId: ACME,
+        suiteId: "evs_twocases02",
+        versionId: "esv_twocases02",
+        definition: twoCaseSuite,
+        definitionHash: hashConfig(twoCaseSuite),
+        createdById: "usr_eli",
+      });
+      const evaluationRun = await evaluations.createEvaluationRun({
+        id: "evr_interrupted1",
+        suiteVersion: published.version,
+        agentVersion: roomyVersion,
+        mode: "fixture",
+        createdById: "usr_eli",
+        createdAt: new Date("2026-02-01T10:00:00.000Z"),
+      });
+      let records = 0;
+      const crashing = Object.create(evaluations) as InMemoryEvaluationStore;
+      crashing.recordCaseResult = async (result) => {
+        records += 1;
+        if (records > 1) throw new Error("connection lost");
+        return evaluations.recordCaseResult(result);
+      };
+      let next = 0;
+      await expect(
+        runFixtureEvaluation(
+          { runs, traces, evaluations: crashing },
+          {
+            evaluationRun,
+            suiteVersion: published.version,
+            agentVersion: roomyVersion,
+            createdById: "usr_eli",
+            now: () => new Date("2026-02-01T10:00:01.000Z"),
+            newRunId: () => `run_crashed${String((next += 1)).padStart(4, "0")}`,
+          },
+        ),
+      ).rejects.toThrow("connection lost");
+      return evaluationRun.id;
+    }
+
+    it("judges only the cases without a result, then completes", async () => {
+      const id = await interrupted();
+      const [first] = await evaluations.listCaseResults(ACME, id);
+
+      const response = await resume(id);
+      expect(response.statusCode).toBe(200);
+      const body = response.json();
+      expect(body).toMatchObject({
+        resumed: true,
+        casesRun: 1,
+        evaluationRun: { id, status: "completed", counts: { passed: 1, failed: 1, errored: 0 } },
+      });
+      expect(body.results.map((r: { caseKey: string }) => r.caseKey)).toEqual([
+        "damaged-order-full-refund",
+        "refund-tool-forbidden",
+      ]);
+      expect(body.results[0].runId).toBe(first?.runId);
+      expect(body.results[1].runId).not.toMatch(/^run_crashed/);
+    });
+
+    it("changes nothing when the evaluation already completed", async () => {
+      const id = await interrupted();
+      const first = (await resume(id)).json();
+      const runsBefore = (await runs.listRuns(ACME, { limit: 50 })).length;
+
+      const again = await resume(id);
+      expect(again.statusCode).toBe(200);
+      expect(again.json()).toEqual({ ...first, resumed: false, casesRun: 0 });
+      expect((await runs.listRuns(ACME, { limit: 50 })).length).toBe(runsBefore);
+    });
+
+    it("refuses a second resume while the first is still judging", async () => {
+      const id = await interrupted();
+      const responses = await Promise.all([resume(id), resume(id)]);
+      expect(responses.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+      const refused = responses.find((r) => r.statusCode === 409);
+      expect(refused?.json().error.code).toBe("evaluation_in_progress");
+      expect(await evaluations.listCaseResults(ACME, id)).toHaveLength(2);
+    });
+
+    it("needs the editor role and hides other workspaces' evaluations", async () => {
+      const id = await interrupted();
+      expect((await resume(id, viewer)).statusCode).toBe(403);
+      expect((await resume(id, outsider, GLOBEX)).json().error.code).toBe("evaluation_run_not_found");
+      expect((await resume("evr_0000000000000000")).json().error.code).toBe("evaluation_run_not_found");
+      expect((await resume("not-an-id")).statusCode).toBe(404);
+      expect((await evaluations.findEvaluationRun(ACME, id))?.status).toBe("running");
+    });
+  });
+
   describe("comparing evaluations", () => {
     const supportDesk = readEvaluationSuiteFixture("support-desk");
 

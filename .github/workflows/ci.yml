@@ -33,9 +33,9 @@ jobs:
       - name: Lint
         run: pnpm lint
 
-      # The apps consume @agentledger/contracts through its built output.
-      - name: Build shared contracts
-        run: pnpm --filter @agentledger/contracts build
+      # The apps consume the shared packages (contracts, telemetry) through their built output.
+      - name: Build shared packages
+        run: pnpm --filter "./packages/*" build
 
       - name: Typecheck
         run: pnpm typecheck
@@ -45,3 +45,93 @@ jobs:
 
       - name: Build
         run: pnpm build
+
+  e2e:
+    name: End-to-end walkthrough
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16.6-alpine
+        env:
+          POSTGRES_USER: agentledger
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: agentledger_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U agentledger -d agentledger_e2e"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://agentledger:ci-only-password@localhost:5432/agentledger_e2e
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install dependencies
+        run: pnpm install --no-frozen-lockfile
+
+      # Builds every package, migrates and seeds the database, then walks through the API and web app.
+      - name: Walkthrough
+        run: pnpm e2e
+
+      # Every run adds its own records, so a second run on the same database must pass too.
+      - name: Walkthrough again on the same database
+        run: pnpm --filter @agentledger/e2e e2e
+
+  containers:
+    name: Release images
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build images
+        run: |
+          for target in api worker web; do
+            docker build --target "$target" --tag "agentledger-$target:ci" .
+          done
+
+      # Same order as the Compose `app` profile: migrate + seed, API, worker, web.
+      - name: Run the stack
+        env:
+          POSTGRES_PASSWORD: ci-only-password
+        run: |
+          docker network create agentledger
+          docker run -d --name postgres --network agentledger \
+            -e POSTGRES_USER=agentledger -e POSTGRES_PASSWORD="$POSTGRES_PASSWORD" -e POSTGRES_DB=agentledger \
+            postgres:16.6-alpine
+          for _ in $(seq 1 30); do
+            docker exec postgres pg_isready -U agentledger -d agentledger && break
+            sleep 2
+          done
+          url="postgresql://agentledger:${POSTGRES_PASSWORD}@postgres:5432/agentledger"
+          docker run --rm --network agentledger -e DATABASE_URL="$url" -e AGENTLEDGER_SEED_DEMO=true \
+            agentledger-api:ci migrate | tee seed.log
+          token="$(awk '/ava.admin@example.test/ { print $2 }' seed.log)"
+          test -n "$token"
+          docker run -d --name api --network agentledger -e DATABASE_URL="$url" -p 127.0.0.1:4000:4000 agentledger-api:ci
+          docker run --rm agentledger-worker:ci
+          docker run -d --name web --network agentledger -p 127.0.0.1:3000:3000 \
+            -e AGENTLEDGER_API_URL=http://api:4000 -e AGENTLEDGER_API_TOKEN="$token" agentledger-web:ci
+          for service in api web; do
+            for _ in $(seq 1 30); do
+              [ "$(docker inspect -f '{{.State.Health.Status}}' "$service")" = healthy ] && break
+              sleep 2
+            done
+            test "$(docker inspect -f '{{.State.Health.Status}}' "$service")" = healthy
+          done
+          curl -fsS http://127.0.0.1:4000/health
+          curl -fsS http://127.0.0.1:3000/health
+          curl -fsS http://127.0.0.1:3000/workspaces/ws_acmesupport/runs | grep -q run_acmerefund8steps
+
+      - name: Container logs
+        if: failure()
+        run: docker logs api; docker logs web

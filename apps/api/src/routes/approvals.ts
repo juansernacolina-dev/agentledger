@@ -11,6 +11,7 @@ import { z } from "zod";
 import { requireMembership } from "../auth/access.js";
 import type { WorkspaceRole } from "../auth/roles.js";
 import { HttpError, runNotFound } from "../errors.js";
+import { record } from "../obs/telemetry.js";
 import {
   ApprovalNotFoundError,
   ApprovalNotPendingError,
@@ -113,6 +114,7 @@ export function registerApprovalRoutes(app: FastifyInstance, store: WorkspaceSto
         deciderId: user.id,
         at: new Date(),
       });
+      record.approvalDecision(body.decision);
       return { approval: toApprovalView(result.approval), ...toRunView(result.run) };
     } catch (error) {
       if (error instanceof ApprovalNotPendingError) {

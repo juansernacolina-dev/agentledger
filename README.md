@@ -75,7 +75,7 @@ flowchart LR
 | Week 3 | **Run views** — Add run detail and trace endpoints, add run list, add trace waterfall | ✅ Done |
 | Week 4 | **Evaluations** — Add evaluation suites and assertions, add fixture runner, compare agent versions, add regression view | ✅ Done |
 | Week 5 | **Safety & limits** — Pause sensitive mock actions for approval, add review inbox and audit trail, enforce budgets and bounded retries | ✅ Done |
-| Week 6 | **Release** — Instrument API and worker with OpenTelemetry, add recovery guide and provider settings, add release images, add end-to-end tests and API docs | Planned |
+| Week 6 | **Release** — Instrument API and worker with OpenTelemetry, add recovery guide and provider settings, add release images, add end-to-end tests and API docs | ✅ Done |
 
 ## Getting started
 
@@ -88,11 +88,13 @@ docker compose up -d
 
 See [`infra/README.md`](infra/README.md) for details.
 
+The whole app also runs from release images: `docker compose --profile app up -d --build` (or `pnpm app:up`) builds the `api`, `worker` and `web` targets of the root `Dockerfile`, applies the migrations and starts the API on port 4000 and the web app on port 3000. See [Release images and deployment](docs/operations/deployment.md) for the first start with demo data.
+
 ### API
 
 ```bash
 pnpm install                              # also generates the Prisma client
-pnpm --filter @agentledger/contracts build
+pnpm --filter "./packages/*" build       # shared contracts and telemetry
 pnpm --filter @agentledger/api db:deploy  # apply migrations to DATABASE_URL
 pnpm --filter @agentledger/api db:seed    # synthetic workspaces; prints local API tokens
 pnpm --filter @agentledger/api dev        # http://localhost:4000
@@ -100,37 +102,7 @@ pnpm --filter @agentledger/api dev        # http://localhost:4000
 
 Requests use `Authorization: Bearer <token>`. Workspace roles, from least to most privileged: `viewer`, `reviewer`, `editor`, `admin`. A workspace you are not a member of answers `404`, exactly like one that does not exist.
 
-| Method | Path | Role |
-|---|---|---|
-| `GET` | `/health` | public |
-| `GET` | `/v1/workspaces` | any signed-in user (lists own workspaces) |
-| `POST` | `/v1/workspaces` | any signed-in user (becomes `admin`) |
-| `GET` | `/v1/workspaces/:workspaceId` | `viewer` |
-| `GET` | `/v1/workspaces/:workspaceId/members` | `admin` |
-| `GET` | `/v1/workspaces/:workspaceId/agents` | `viewer` |
-| `POST` | `/v1/workspaces/:workspaceId/agents` | `editor` |
-| `GET` | `/v1/workspaces/:workspaceId/agents/:agentId` | `viewer` |
-| `GET` | `/v1/workspaces/:workspaceId/agents/:agentId/versions` | `viewer` (newest first, without config) |
-| `POST` | `/v1/workspaces/:workspaceId/agents/:agentId/versions` | `editor` |
-| `GET` | `/v1/workspaces/:workspaceId/agents/:agentId/versions/:version` | `viewer` (full config) |
-| `POST` | `/v1/workspaces/:workspaceId/runs` | `editor` |
-| `GET` | `/v1/workspaces/:workspaceId/runs` | `viewer` (newest first; `agentId`, `status`, `limit` ≤ 100, `cursor`) |
-| `GET` | `/v1/workspaces/:workspaceId/runs/:runId` | `viewer` (with input and steps from the trace) |
-| `POST` | `/v1/workspaces/:workspaceId/runs/:runId/cancel` | `editor` |
-| `POST` | `/v1/workspaces/:workspaceId/runs/:runId/trace-events` | `editor` (up to 100 events per request) |
-| `GET` | `/v1/workspaces/:workspaceId/runs/:runId/trace-events` | `viewer` (redacted events by sequence; `after`, `limit` ≤ 500) |
-| `GET` | `/v1/workspaces/:workspaceId/runs/:runId/trace` | `viewer` (run + trace waterfall) |
-| `GET` | `/v1/workspaces/:workspaceId/evaluation-suites` | `viewer` |
-| `POST` | `/v1/workspaces/:workspaceId/evaluation-suites` | `editor` (`{ "definition" }`, ≤ 256 KB) |
-| `GET` | `/v1/workspaces/:workspaceId/evaluation-suites/:suiteId` | `viewer` (with versions, newest first) |
-| `GET` | `/v1/workspaces/:workspaceId/evaluation-suites/:suiteId/versions/:version` | `viewer` (full definition) |
-| `POST` | `/v1/workspaces/:workspaceId/evaluation-runs` | `editor` |
-| `GET` | `/v1/workspaces/:workspaceId/evaluation-runs` | `viewer` (newest first, `limit` ≤ 50) |
-| `GET` | `/v1/workspaces/:workspaceId/evaluation-runs/:evaluationRunId` | `viewer` (with case results) |
-| `GET` | `/v1/workspaces/:workspaceId/evaluation-comparisons?baseline=&candidate=` | `viewer` |
-| `GET` | `/v1/workspaces/:workspaceId/approvals` | `viewer` (newest first; `status`, `runId`, `limit` ≤ 100) |
-| `GET` | `/v1/workspaces/:workspaceId/approvals/:approvalId` | `viewer` |
-| `POST` | `/v1/workspaces/:workspaceId/approvals/:approvalId/decision` | `reviewer`, not the person who started the run |
+Every route, who may call it and every error code are listed in the [API reference](docs/api.md), which `apps/api/test/api-docs.test.ts` keeps equal to the code. An end-to-end walkthrough of the built API and web app against PostgreSQL runs with `pnpm e2e` (see [e2e/README.md](e2e/README.md)).
 
 Errors share one shape: `{ "error": { "code": "...", "message": "...", "details"?: ... } }`.
 
@@ -150,9 +122,31 @@ Errors share one shape: `{ "error": { "code": "...", "message": "...", "details"
 
 **Evaluation suites are versioned like agents.** `POST …/evaluation-suites` takes a suite definition (the contract's `EvaluationSuiteSchema`; invalid ones answer `422 invalid_suite` with the issues). The first publish of a slug creates the suite; later publishes store the next immutable version, unless the key-sorted SHA-256 `definitionHash` equals the latest one, which answers `200` with `unchanged: true`. Publishes of one suite are serialised by a row lock, so concurrent publishes get consecutive numbers. A trigger rejects `UPDATE` and `DELETE` on `evaluation_suite_versions`. The seed publishes `refund-support` (one case) and `support-desk` (twenty cases over ten recorded traces) in `acme-support`. Running `support-desk` against `refund-assistant` v1 passes all twenty cases and gives the same stored results every time; v2's tighter budget (six steps, one retry) rejects the six cases whose traces need more steps or a second retry.
 
-**Fixture evaluations replay each case and store every assertion result.** `POST …/evaluation-runs` with `{ "suiteId", "suiteVersion", "agentId", "agentVersion", "mode": "fixture" }` judges one exact agent version against one exact suite version. Each case names a trace fixture (`fixture` in the case); if any case has none or names one that cannot be read, the request answers `422 fixtures_unavailable` with the case keys and nothing is stored. Otherwise the fixture runner (`apps/api/src/evaluations/fixture-runner.ts`) creates one `fixture` run of the agent version per case with the case's input, replays the fixture into it, runs the case's assertions over the stored redacted trace and records the result: `passed`, `failed` (with every assertion's message and evidence) or `error` when the trace does not fit the version's budget (`trace_rejected` with the issues; the run is cancelled). The evaluation then completes with counts per outcome. Calling the runner again for the same evaluation skips cases that already have a result, so an interrupted evaluation resumes without judging a case twice; a case whose run was created just before a crash gets a fresh run on resume. In PostgreSQL, composite foreign keys keep the evaluation, suite version, agent version and judged runs in one workspace, CHECK constraints tie the counts and outcomes together, case results are append-only and only accepted while the evaluation is running, and an evaluation only changes once, from `running` to `completed`.
+**Fixture evaluations replay each case and store every assertion result.** `POST …/evaluation-runs` with `{ "suiteId", "suiteVersion", "agentId", "agentVersion", "mode": "fixture" }` judges one exact agent version against one exact suite version. Each case names a trace fixture (`fixture` in the case); if any case has none or names one that cannot be read, the request answers `422 fixtures_unavailable` with the case keys and nothing is stored. Otherwise the fixture runner (`apps/api/src/evaluations/fixture-runner.ts`) creates one `fixture` run of the agent version per case with the case's input, replays the fixture into it, runs the case's assertions over the stored redacted trace and records the result: `passed`, `failed` (with every assertion's message and evidence) or `error` when the trace does not fit the version's budget (`trace_rejected` with the issues; the run is cancelled). The evaluation then completes with counts per outcome. If the API stops while an evaluation is being judged, `POST …/evaluation-runs/:evaluationRunId/resume` finishes it: cases that already have a result keep it, so no case is judged twice, and a case whose run was created just before the crash gets a fresh run. Resuming a completed evaluation changes nothing, and a second resume while this API process is still judging the evaluation answers `409 evaluation_in_progress` (see the [recovery guide](docs/operations/recovery.md)). In PostgreSQL, composite foreign keys keep the evaluation, suite version, agent version and judged runs in one workspace, CHECK constraints tie the counts and outcomes together, case results are append-only and only accepted while the evaluation is running, and an evaluation only changes once, from `running` to `completed`.
 
 **Comparisons show what changed between two agent versions.** `GET …/evaluation-comparisons?baseline=<evaluationRunId>&candidate=<evaluationRunId>` compares two completed evaluations of the same suite version (otherwise `409 suite_version_mismatch` or `409 evaluation_not_completed`). Every case, in suite order, is `regressed` (passed, now failed or errored), `fixed`, `still_failing` or `still_passing`, with each side's outcome, judged run ID (to open its trace) and error. For each assertion that failed on either side the response gives both messages and both evidence records (step, event sequence, pointer, expected/actual), marked `regressed`, `fixed` or `still_failing`. The `verdict` is `regressed` as soon as one case regressed. The comparison is computed from stored results only (`apps/api/src/evaluations/compare.ts`), so it repeats exactly; on the seed data, `support-desk` v1 → v2 regresses the six cases whose traces exceed v2's budget.
+
+### Operations
+
+- [Provider settings](docs/operations/providers.md) — which model providers an agent version can name and what each does today (only `fixture` runs; no paid key is needed or read), and every environment variable the API, worker and web app read.
+- [Release images and deployment](docs/operations/deployment.md) — the `api`, `worker` and `web` images, the API image's `migrate`/`seed` commands, start order and the Compose `app` profile.
+- [Recovery guide](docs/operations/recovery.md) — retrying lost requests, error codes and what to do about them, resuming interrupted evaluations, revoking a leaked token, backup and restore, failed migrations.
+
+### Observability
+
+The API and the worker report traces and metrics with OpenTelemetry. It is off by default; `@agentledger/telemetry` starts the SDK from the environment, and an invalid setting stops the process at startup:
+
+| Variable | Meaning |
+|---|---|
+| `AGENTLEDGER_OTEL` | `off` (default), `otlp` (OTLP over HTTP) or `console` (print to stdout, for local debugging) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Collector base URL for `otlp` (default `http://localhost:4318`); the other standard `OTEL_EXPORTER_OTLP_*` variables (headers, timeout) apply too; payloads are OTLP/JSON |
+| `OTEL_SERVICE_NAME` | Overrides the service name (`agentledger-api`, `agentledger-worker`) |
+| `AGENTLEDGER_VERSION` | Optional `service.version` |
+| `AGENTLEDGER_OTEL_METRIC_INTERVAL_MS` | Metric export interval, 1,000–3,600,000 ms (default 60,000) |
+
+Every API request gets one server span named after its route template (`POST /v1/workspaces/:workspaceId/runs/:runId/trace-events`; unknown paths are `unmatched`) with method, status code and the error envelope's `code`, and one `http.server.request.duration` measurement with the same labels. An incoming W3C `traceparent` header joins the caller's trace. A fixture evaluation adds an `evaluation.run` span with one `evaluation.case` child per case (case key, judged run ID, outcome). Counters: `agentledger.trace_appends` (by result: stored, replayed, budget_exceeded, awaiting_approval, not_accepting, conflict, invalid), `agentledger.trace_events.stored` / `.replayed`, `agentledger.approvals.opened`, `agentledger.approvals.decided` (by decision), `agentledger.evaluation.cases` (by outcome) and `agentledger.evaluation.runs`.
+
+Telemetry carries only labels the code controls: route templates (never the URL, its IDs or query string), status and error codes, outcome enums, record IDs and counts. Request bodies, headers, tokens, trace text, approval notes and exception messages are never recorded; a failed span keeps the error's class name only. `apps/api/test/telemetry.test.ts` plants a secret, an email address and step text in a run and checks that none of them (nor the tokens) appear in any exported span or metric. The SDK is flushed when the process shuts down (`SIGTERM`/`SIGINT`).
 
 ### Web
 
